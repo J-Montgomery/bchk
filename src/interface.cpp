@@ -108,6 +108,16 @@ static std::string format_err_unbound_ptr(const std::array<Sym, 2> &args,
     return std::format("unbound ptr: {}", in.lookup(args[1]));
 }
 
+static std::string format_err_extract(const std::array<Sym, 2> &args,
+                                      const Interner &in) {
+    return std::format("extraction failure: {}", in.lookup(args[1]));
+}
+
+static std::string format_err_unchecked(const std::array<Sym, 2> &args,
+                                        const Interner &in) {
+    return std::format("unchecked definition: {}", in.lookup(args[1]));
+}
+
 // This formatter is never called because collectReport strips out the
 // err_unverified relations before calling collectErrors. However, the compiler
 // still sees the function because macros and C++ don't mix well and expects the
@@ -162,11 +172,11 @@ Report collectReport(const Database &db, const Interner &interner,
     {                                                                          \
         constexpr bool is_unverified = std::string(#name) == "err_unverified"; \
         if constexpr (!is_unverified) {                                        \
-            if (disabled.find(#name) == disabled.end()) {                      \
-                collectErrors(report, #name, interner, db.name.peek(),         \
-                              point_loc, format_##name);                       \
-                if (!db.name.peek().empty()) {                                 \
-                    report.verified = false;                                   \
+            if (!db.name.peek().empty()) {                                     \
+                report.verified = false;                                       \
+                if (disabled.find(#name) == disabled.end()) {                  \
+                    collectErrors(report, #name, interner, db.name.peek(),     \
+                                  point_loc, format_##name);                   \
                 }                                                              \
             }                                                                  \
         }                                                                      \
@@ -201,10 +211,6 @@ Report analyzeSrcString(const std::string &c_source,
     Database db;
     Interner interner;
     PointSourceMap point_loc{};
-    std::unordered_set<std::string> disabled_relations{};
-
-    std::vector<std::string> clang_args = {"clang", "input.c"};
-    clang_args.insert(clang_args.end(), args.begin(), args.end());
 
     clang::tooling::FixedCompilationDatabase compilations(".", args);
     clang::tooling::ClangTool tool(compilations, {"input.c"});
@@ -225,7 +231,15 @@ ExtractedFactSet generateFacts(clang::tooling::ClangTool &tool) {
 
     FactExtractorFactory factory(result.interner, result.facts,
                                  result.point_loc);
-    tool.run(&factory);
+    const int status = tool.run(&factory);
+    if (status != 0) {
+        const Sym point = result.interner.freshen("point:frontend-failure");
+        result.facts.point.push_back({point});
+        result.facts.point_phase.push_back(
+            {point, result.interner.intern("mid")});
+        result.facts.extract_failure.push_back(
+            {point, result.interner.intern("front end reported errors")});
+    }
     return result;
 }
 

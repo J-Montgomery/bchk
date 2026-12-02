@@ -1,11 +1,13 @@
-// RUN: %bchk %s -- -I headers
-// CHECK: ERROR: Function f lacks a body
-// CHECK: ERROR: verification failed
+// RUN: %bchk %s -- -std=c2x -I headers
+// CHECK: pointer 'p' has no borrow role
+// CHECK: function 'f' has no body
+// CHECK: verification failed
 
 #include "borrowck.h"
 
-int main(int argc, char OWNER **argv) {
+void f(int *p);
+
+int main(void) {
+    f(0);
     return 0;
 }
-
-int f(void);

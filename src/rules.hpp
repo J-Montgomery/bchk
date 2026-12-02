@@ -71,10 +71,7 @@ constexpr size_t max_arity = 4;
 struct Facts {
 #define COLUMN_DECL(name, arity) std::vector<std::array<Sym, arity>> name;
     BCHK_RELATIONS(COLUMN_DECL)
-#define ERR_COLUMN_DECL(name, arity) COLUMN_DECL(name, arity)
-    BCHK_ERR_RELATIONS(ERR_COLUMN_DECL)
 #undef COLUMN_DECL
-#undef ERR_COLUMN_DECL
 };
 
 struct Program {

@@ -33,7 +33,8 @@ bool relationPresent(const Report &report, const std::string &relation) {
 }
 
 const std::string include_str = "#include <borrowck.h>\n";
-std::vector<std::string> args = {std::string("-I") + BCHK_TEST_INCLUDE_DIR};
+std::vector<std::string> args = {std::string("-std=c2x"),
+                                 std::string("-I") + BCHK_TEST_INCLUDE_DIR};
 
 [[maybe_unused]] Report expectSafe(const std::string &source) {
     const Report report = analyzeSrcString(include_str + source, args);
@@ -123,34 +124,54 @@ std::vector<std::string> args = {std::string("-I") + BCHK_TEST_INCLUDE_DIR};
     BatchReport batch = analyzeBatch(cases);
 
     for (size_t i = 0; i < cases.size(); ++i) {
-        const auto &test_case = cases[i];
+        const TestCase &test_case = cases[i];
         const auto &errors = batch.by_case[i];
-
-        for (const auto &expected_rel : test_case.expected_errs) {
-            bool found = false;
-            for (const auto &err : errors) {
-                if (err.relation == expected_rel) {
-                    found = true;
-                    break;
-                }
-            }
-            std::string actual_errors = "";
-            if (batch.report.errors.empty()) {
-                actual_errors = "    (no errors reported)\n";
-            } else {
-                for (const auto &err : batch.report.errors) {
-                    actual_errors += "    - " + err.relation + "\n";
-                }
-            }
-
-            EXPECT_TRUE(found)
-                << "Failed on test case index " << i << "\n"
-                << "Expected relation '" << expected_rel << "' not found.\n"
-                << "  code:\n"
-                << test_case.source << "\n"
-                << "  Actual errors produced:\n"
-                << actual_errors;
+        std::map<std::string, int> actual_counts;
+        for (const Error &error : errors) {
+            ++actual_counts[error.relation];
         }
+        std::string actual_errors;
+        for (const Error &error : errors) {
+            actual_errors += "    - " + error.relation + "\n";
+        }
+        if (actual_errors.empty()) {
+            actual_errors = "    (no errors reported)\n";
+        }
+        for (const std::string &expected : test_case.expected_errs) {
+            if (actual_counts[expected] <= 0) {
+                ADD_FAILURE()
+                    << "Failed on test case index " << i << "\n"
+                    << "Expected relation '" << expected << "' not found.\n"
+                    << "  code:\n"
+                    << test_case.source << "\n"
+                    << "  Actual errors produced:\n"
+                    << actual_errors;
+            } else {
+                --actual_counts[expected];
+            }
+        }
+        for (const auto &[relation, count] : actual_counts) {
+            if (count > 0) {
+                ADD_FAILURE() << "Unexpected relation '" << relation
+                              << "' produced by test case index " << i << "\n"
+                              << "  code:\n"
+                              << test_case.source << "\n";
+            }
+        }
+    }
+
+    size_t mapped = 0;
+    for (const auto &[index, errors] : batch.by_case) {
+        (void)index;
+        mapped += errors.size();
+    }
+    if (mapped != batch.report.errors.size()) {
+        std::string actual_errors;
+        for (const Error &error : batch.report.errors) {
+            actual_errors += "    - " + error.relation + "\n";
+        }
+        ADD_FAILURE() << "Errors were produced outside the test cases:\n"
+                      << actual_errors;
     }
 
     return batch;

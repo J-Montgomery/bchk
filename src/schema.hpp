@@ -1,43 +1,99 @@
 #pragma once
 
-// X-macro of all possible fact relations and their arity
 #define BCHK_RELATIONS(X)                                                      \
     X(point, 1)                                                                \
+    X(point_phase, 2)                                                          \
     X(cfg_edge, 2)                                                             \
-    X(call_site, 2)                                                            \
+    X(full_expr_end, 1)                                                        \
+    X(scope_begin, 2)                                                          \
+    X(scope_end, 2)                                                            \
+    X(loop_exit, 2)                                                            \
+    X(operand, 3)                                                              \
+    X(sequencing, 2)                                                           \
+    X(extract_failure, 2)                                                      \
+    X(fn_decl, 3)                                                              \
     X(fn_defined, 1)                                                           \
     X(fn_entry, 2)                                                             \
     X(fn_exit, 2)                                                              \
     X(fn_noreturn, 1)                                                          \
-    X(role, 2)                                                                 \
-    X(pointer_decl, 1)                                                         \
-    X(var_init, 1)                                                             \
-    X(global_decl, 1)                                                          \
-    X(global_var, 1)                                                           \
-    X(global_entry, 2)                                                         \
-    X(ptr_missing_role, 2)                                                     \
-    X(union_decl, 2)                                                           \
-    X(struct_decl, 2)                                                          \
-    X(decl_kind, 3)                                                            \
-    X(call_result_place, 2)                                                    \
-    X(fn_decl, 2)                                                              \
     X(fn_variadic, 1)                                                          \
-    X(fn_lifetime_bound, 2)                                                    \
-    X(fn_call, 3)                                                              \
+    X(fn_inline, 1)                                                            \
+    X(fn_linkage, 2)                                                           \
+    X(fn_unchecked, 2)                                                         \
+    X(fn_needs_contract, 1)                                                    \
+    X(fn_allowed_builtin, 1)                                                   \
+    X(fn_param, 3)                                                             \
     X(param_entry, 3)                                                          \
     X(param_idx, 3)                                                            \
     X(knr_promoted, 2)                                                         \
-    X(loop_back_edge, 2)                                                       \
-    X(lifetime_end, 2)                                                         \
-    X(assume_init, 1)                                                          \
-    X(place_type, 2)                                                           \
+    X(fn_lifetime_bound, 3)                                                    \
+    X(fn_global_effect, 3)                                                     \
+    X(fn_destroy, 1)                                                           \
+    X(fn_return_entity, 2)                                                     \
+    X(fn_return_type, 2)                                                       \
+    X(fn_call, 3)                                                              \
+    X(call_noreturn, 1)                                                        \
+    X(call_arg, 3)                                                             \
+    X(call_arg_place, 3)                                                       \
+    X(call_store_place, 3)                                                     \
+    X(indirect_call, 2)                                                        \
     X(event_bind, 3)                                                           \
     X(event_store, 3)                                                          \
-    X(value_addr, 3)                                                           \
+    X(event_load, 3)                                                           \
+    X(event_return, 3)                                                         \
+    X(event_return_place, 3)                                                   \
+    X(value_type, 2)                                                           \
+    X(value_temp, 2)                                                           \
     X(value_const, 2)                                                          \
+    X(value_literal, 2)                                                        \
+    X(value_addr, 3)                                                           \
+    X(value_decay, 3)                                                          \
     X(value_arith, 3)                                                          \
-    X(value_read, 2)                                                           \
-    X(place_deref, 2)
+    X(arith_op, 2)                                                             \
+    X(value_cast, 4)                                                           \
+    X(value_call, 2)                                                           \
+    X(value_select, 4)                                                         \
+    X(value_unknown, 2)                                                        \
+    X(value_sizeof, 2)                                                         \
+    X(place_type, 2)                                                           \
+    X(place_storage, 2)                                                        \
+    X(place_name, 2)                                                           \
+    X(place_field, 3)                                                          \
+    X(place_index, 3)                                                          \
+    X(place_deref, 2)                                                          \
+    X(global_var, 1)                                                           \
+    X(global_entry, 2)                                                         \
+    X(local_var, 2)                                                            \
+    X(pointer_level, 3)                                                        \
+    X(pointer_role, 3)                                                         \
+    X(pointer_level_unannotated, 2)                                            \
+    X(entity_annotation, 2)                                                    \
+    X(decl_point, 2)                                                           \
+    X(decl_name, 2)                                                            \
+    X(decl_form, 2)                                                            \
+    X(decl_provenance, 2)                                                      \
+    X(decl_written_type, 2)                                                    \
+    X(decl_adjusted_type, 2)                                                   \
+    X(type_kind, 2)                                                            \
+    X(type_pointee, 2)                                                         \
+    X(type_element, 2)                                                         \
+    X(type_array_size, 3)                                                      \
+    X(type_fn_result, 2)                                                       \
+    X(type_fn_param, 3)                                                        \
+    X(type_fn_variadic, 1)                                                     \
+    X(type_field, 3)                                                           \
+    X(field_name, 2)                                                           \
+    X(field_index, 2)                                                          \
+    X(field_offset, 2)                                                         \
+    X(field_bitwidth, 2)                                                       \
+    X(type_qual, 2)                                                            \
+    X(type_complete, 2)                                                        \
+    X(type_size, 2)                                                            \
+    X(type_align, 2)                                                           \
+    X(enum_constant, 3)                                                        \
+    X(typedef_type, 2)                                                         \
+    X(lifetime_end, 2)                                                         \
+    X(assume_init, 1)
 
 #define BCHK_ERR_RELATIONS(X)                                                  \
     X(err_unverified, 2)                                                       \
@@ -45,6 +101,8 @@
     X(err_banned_decl, 2)                                                      \
     X(err_ptr_missing_role, 2)                                                 \
     X(err_internal, 2)                                                         \
+    X(err_extract, 2)                                                          \
+    X(err_unchecked, 2)                                                        \
     X(err_uaf, 2)                                                              \
     X(err_leak, 2)                                                             \
     X(err_double_free, 2)                                                      \

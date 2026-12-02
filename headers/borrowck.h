@@ -5,26 +5,25 @@
 
 #ifdef BCHK_ANNOTATIONS
 
-#define OWNER __attribute__((annotate("bc_owner")))
-#define BORROW __attribute__((annotate("bc_borrow")))
-#define MUT_BORROW __attribute__((annotate("bc_mut_borrow")))
-#define INVALIDATES __attribute__((annotate("bc_invalidates")))
+#define OWNER [[clang::annotate_type("bc_owner")]]
+#define BORROW [[clang::annotate_type("bc_borrow")]]
+#define MUT_BORROW [[clang::annotate_type("bc_mut_borrow")]]
 #define DESTROY __attribute__((annotate("bc_destroy")))
 #define ASSUME_INIT __attribute__((annotate("bc_init")))
 
-#if defined(__cplusplus)
-#define LIFETIME_BOUND [[gsl::lifetimebound]]
-#else
-#define LIFETIME_BOUND __attribute((lifetimebound))
-#endif
+#define LIFETIME_BOUND(...)                                                    \
+    __attribute__((annotate("bc_lifetime_bound(" #__VA_ARGS__ ")")))
+
+#define GLOBALS(...) __attribute__((annotate("bc_globals(" #__VA_ARGS__ ")")))
 
 #else
 
 #define OWNER
 #define BORROW
 #define MUT_BORROW
-#define LIFETIME_BOUND
-#define INVALIDATES
+#define LIFETIME_BOUND(...)
+#define GLOBALS(...)
+#define DESTROY
 #define ASSUME_INIT
 
 #endif

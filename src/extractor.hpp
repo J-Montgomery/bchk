@@ -18,6 +18,7 @@ class FactExtractorFactory final
     Interner &interner;
     Facts &facts;
     PointSourceMap &point_loc;
+    int next_tu = 0;
 
   public:
     FactExtractorFactory(Interner &interner, Facts &facts,

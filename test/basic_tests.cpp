@@ -8,161 +8,104 @@ using namespace test;
 
 TEST(Corpus, SanityCheck) { expectSafe("int f(){ return 0; }"); }
 
-TEST(FnDecls, NoBodyGeneratesUnverified) {
-    expectRejected("int f();", "err_unbodied_fn");
+TEST(Corpus, UnreachableBuiltinIsModeled) {
+    expectSafe("int f(int c) { if (c) return 0; __builtin_unreachable(); }");
 }
 
-TEST(FnDecls, PrototypesDontGenUnverified) {
-    expectSafe("int f(); int f() { return 0; }");
+TEST(FnDecls, UncalledPrototypesAreSafe) {
+    expectSafe("int f();");
+    expectSafe("void ext(int *BORROW p);");
 }
 
-TEST(FnDecls, UnbodiedProtosGenerateErrors) {
-    // clang-format off
+TEST(FnDecls, PointerFreeBodilessCallIsTrusted) {
+    expectSafe("int f(); int g() { return f(); }");
+}
+
+TEST(FnDecls, AnnotatedBodilessCallIsTrusted) {
+    expectSafe("void ext(int *BORROW p);"
+               "void f() { int x = 0; ext(&x); }");
+}
+
+TEST(FnDecls, UnannotatedBodilessCallIsRejected) {
+    expectRejected("void ext(int *p);"
+                   "void f() { int x = 0; ext(&x); }",
+                   "err_ptr_missing_role");
+    expectRejected("void ext(int *p);"
+                   "void f() { int x = 0; ext(&x); }",
+                   "err_unbodied_fn");
+}
+
+TEST(PtrAnnotations, RoleAfterStarIsAccepted) {
     expectCases({
-        {"int f();",
-            {"err_unbodied_fn"}},
-        {"int f(); int g();",
-            {"err_unbodied_fn", "err_unbodied_fn"}},
-        {"int f(); int g(); int h();",
-            {"err_unbodied_fn", "err_unbodied_fn", "err_unbodied_fn"}},
+        {"int @(char *OWNER p) { return 0; }", {}},
+        {"int @(char *BORROW p) { return 0; }", {}},
+        {"int @(char *MUT_BORROW p) { return 0; }", {}},
+        {"void @(int *OWNER *MUT_BORROW out) {}", {}},
+        {"void @(int **MUT_BORROW out) {}", {}},
+        {"typedef int *OWNER @0;"
+         "void @1(@0 *BORROW p) {}",
+         {}},
+        {"typedef int *OWNER @0;"
+         "void @1(@0 *BORROW p) {}",
+         {}},
     });
-    // clang-format on
 }
 
-TEST(PtrAnnotations, PointerParamWithoutRoleFails) {
-    // clang-format off
+TEST(PtrAnnotations, RolesOutsideThePointerOrAfterTheNameFail) {
     expectCases({
-        {"int f(char *ptr) { return 0; }",
-            {"err_ptr_missing_role"}},
-        {"int f(char OWNER *ptr1, char *ptr2) { return 0; }",
-            {"err_ptr_missing_role"}},
-        {"int f(char *ptr1, char OWNER *ptr2) { return 0; }",
-            {"err_ptr_missing_role"}},
+        {"int @(char OWNER *p) { return 0; }", {"err_ptr_missing_role"}},
+        {"int @(char BORROW *p) { return 0; }", {"err_ptr_missing_role"}},
+        {"int @(char MUT_BORROW *p) { return 0; }", {"err_ptr_missing_role"}},
+        {"void @(int *OWNER *p) {}", {"err_ptr_missing_role"}},
     });
-    // clang-format on
+    expectRejected("int f(OWNER char *p) { return 0; }", "err_extract");
+    expectRejected("int f(char *p OWNER) { return 0; }", "err_extract");
+    expectRejected("int f(char *p BORROW) { return 0; }", "err_extract");
 }
 
-TEST(PtrAnnotations, PointerParamWithRoleValidates) {
-    // Validate no matter what kind of freaky ordering is used
-    // clang-format off
+TEST(PtrAnnotations, MissingRolesInFieldsAndReturnsFail) {
     expectCases({
-        {"int f(OWNER char *ptr) {}", {}},
-        {"int f(char OWNER *ptr) {}", {}},
-        {"int f(char *OWNER ptr) {}", {}},
-        {"int f(char *ptr OWNER) {}", {}},
-
-        {"int f(BORROW char *ptr) {}", {}},
-        {"int f(char BORROW *ptr) {}", {}},
-        {"int f(char *BORROW ptr) {}", {}},
-        {"int f(char *ptr BORROW) {}", {}},
-
-        {"int f(MUT_BORROW char *ptr) {}", {}},
-        {"int f(char MUT_BORROW *ptr) {}", {}},
-        {"int f(char *MUT_BORROW ptr) {}", {}},
-        {"int f(char *ptr MUT_BORROW) {}", {}},
+        {"struct @ { int *OWNER p; };", {}},
+        {"struct @ { int *p; };", {"err_ptr_missing_role"}},
+        {"char *OWNER @(void);", {}},
+        {"char *@(void);", {"err_ptr_missing_role"}},
     });
-    // clang-format on
 }
 
-TEST(BannedDecl, GlobalAtomicsError) {
-    // clang-format off
+TEST(Annotations, LifetimeBoundsAndGlobalsParse) {
     expectCases({
-        {"_Atomic int @;",
-            {"err_banned_decl"}},
-        {"_Atomic int *@;",
-            {"err_banned_decl", "err_ptr_missing_role"}},
-        {"_Atomic int @ = 0;",
-            {"err_banned_decl"}},
-        {"_Atomic int *@ = 0;",
-            {"err_banned_decl", "err_ptr_missing_role"}},
-        {"extern _Atomic int @;",
-            {"err_banned_decl"}},
-        {"extern _Atomic int *@;",
-            {"err_banned_decl", "err_ptr_missing_role"}},
-        {"static _Atomic int @;",
-            {"err_banned_decl"}},
-        {"static _Atomic int *@;",
-            {"err_banned_decl", "err_ptr_missing_role"}},
-        {"static _Atomic int @;",
-            {"err_banned_decl"}},
-        {"static _Atomic int *@;",
-            {"err_banned_decl", "err_ptr_missing_role"}},
-        {"static _Atomic int @ = 0;",
-            {"err_banned_decl"}},
-        {"static _Atomic int *@ = 0;",
-            {"err_banned_decl", "err_ptr_missing_role"}}
+        {"int *BORROW @(int *BORROW a LIFETIME_BOUND(return))"
+         " { return a; }",
+         {}},
+        {"int @0; GLOBALS(reads(@0)) int @1(void) { return @0; }", {}},
+        {"struct @0 { int a; } @1;"
+         "GLOBALS(writes(@1.a)) void @2(void) { @1.a = 1; }",
+         {}},
+        {"int @; GLOBALS(reads(missing)) void @0(void);", {"err_extract"}},
+        {"int *BORROW @(int *BORROW a LIFETIME_BOUND(missing))"
+         " { return a; }",
+         {"err_extract"}},
+        {"struct @0 { int a; } @1;"
+         "GLOBALS(reads(@1.missing)) void @2(void);",
+         {"err_extract"}},
     });
-    // clang-format on
 }
 
-TEST(BannedDecl, LocalAtomicsError) {
-    // clang-format off
+TEST(BannedDecl, ThreadStorageIsRejected) {
     expectCases({
-        {"void @0() { _Atomic int @1; }",
-            {"err_banned_decl"}},
-        {"void @0() { _Atomic int *@1; }",
-            {"err_banned_decl", "err_ptr_missing_role"}},
-        {"void @0() { _Atomic int @1 = 0; }",
-            {"err_banned_decl"}},
-        {"void @0() { _Atomic int *@1 = 0; }",
-            {"err_banned_decl", "err_ptr_missing_role"}},
-        {"void @0() { static _Atomic int @1; }",
-            {"err_banned_decl"}},
-        {"void @0() { static _Atomic int *@1; }",
-            {"err_banned_decl", "err_ptr_missing_role"}},
-        {"void @0() { static _Atomic int @1; }",
-            {"err_banned_decl"}},
-        {"void @0() { static _Atomic int *@1; }",
-            {"err_banned_decl", "err_ptr_missing_role"}},
-        {"void @0() { static _Atomic int @1 = 0; }",
-            {"err_banned_decl"}},
-        {"void @0() { static _Atomic int *@1 = 0; }",
-            {"err_banned_decl", "err_ptr_missing_role"}}
+        {"_Thread_local int @;", {"err_banned_decl"}},
+        {"_Thread_local int *OWNER @;", {"err_banned_decl"}},
+        {"void @0() { static _Thread_local int @1; }", {"err_banned_decl"}},
     });
-    // clang-format on
 }
 
-TEST(BannedDecl, UnionDeclsError) {
-    // clang-format off
+TEST(BannedDecl, PointerFreeAtomicsAndUnionsAreAccepted) {
     expectCases({
-        {"union @ { int x; };",
-            {"err_banned_decl"}},
-        {"union @;",
-            {"err_banned_decl"}},
-        {"extern union @ { int x; };",
-            {"err_banned_decl"}},
-        {"extern union @;",
-            {"err_banned_decl"}},
-        {"static union @ { int x; };",
-            {"err_banned_decl"}},
-        {"static union @;",
-            {"err_banned_decl"}},
-
-        {"void @() { union U { int x; }; }",
-            {"err_banned_decl"}},
-        {"void @() { union U; }",
-            {"err_banned_decl"}},
-        {"void @() { extern union U { int x; }; }",
-            {"err_banned_decl"}},
-        {"void @() { extern union U; }",
-            {"err_banned_decl"}},
-        {"void @() { static union U { int x; }; }",
-            {"err_banned_decl"}},
-        {"void @() { static union U; }",
-            {"err_banned_decl"}},
-
-        {"void @() { union U { int x; }; }",
-            {"err_banned_decl"}},
-        {"void @() { union U; }",
-            {"err_banned_decl"}},
-        {"void @() { extern union U { int x; }; }",
-            {"err_banned_decl"}},
-        {"void @() { extern union U; }",
-            {"err_banned_decl"}},
-        {"void @() { static union U { int x; }; }",
-            {"err_banned_decl"}},
-        {"void @() { static union U; }",
-            {"err_banned_decl"}},
+        {"_Atomic int @;", {}},
+        {"_Atomic int @ = 0;", {}},
+        {"union @ { int x; };", {}},
+        {"struct S { union { int x; long n; }; };", {}},
+        {"void @0() { _Atomic int @1; }", {}},
+        {"void @0() { union U { int x; }; }", {}},
     });
-    // clang-format on
 }

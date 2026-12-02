@@ -1,4 +1,3 @@
-#include "clang/Tooling/CompilationDatabase.h"
 #include <clang/AST/ASTConsumer.h>
 #include <clang/AST/ASTContext.h>
 #include <clang/AST/Attr.h>
@@ -10,19 +9,28 @@
 #include <clang/Basic/SourceManager.h>
 #include <clang/Frontend/CompilerInstance.h>
 #include <clang/Frontend/FrontendAction.h>
+#include <clang/Lex/Lexer.h>
 #include <clang/Tooling/Tooling.h>
+#include <llvm/ADT/APInt.h>
+#include <llvm/ADT/SmallVector.h>
+#include <llvm/ADT/StringRef.h>
+#include <llvm/Config/llvm-config.h>
 #include <llvm/Support/raw_ostream.h>
 
+#include <array>
+#include <cctype>
 #include <cstdint>
-#include <format>
-#include <iostream>
+#include <deque>
+#include <functional>
 #include <memory>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
-#include "cfg_abstractions.hpp"
 #include "extractor.hpp"
 #include "rules.hpp"
 
@@ -34,258 +42,1497 @@ using clang::Stmt;
 using clang::TypedefDecl;
 using clang::VarDecl;
 
+namespace {
+
+std::string apIntToString(const llvm::APInt &value) {
+    llvm::SmallVector<char, 32> buffer;
+    value.toString(buffer, 10, false);
+    return std::string(buffer.begin(), buffer.end());
+}
+
+clang::QualType writtenType(const VarDecl *vd) {
+    if (const clang::TypeSourceInfo *info = vd->getTypeSourceInfo()) {
+        return info->getType();
+    }
+    return vd->getType();
+}
+
+bool hasStaticStorage(const VarDecl *vd) {
+    return vd->getStorageDuration() == clang::SD_Static;
+}
+
+bool isAutomaticStorage(const VarDecl *vd) {
+    return vd->getStorageDuration() == clang::SD_Automatic;
+}
+
+std::string trim(std::string_view text) {
+    const auto begin = text.find_first_not_of(" \t\r\n");
+    if (begin == std::string_view::npos) {
+        return {};
+    }
+    const auto end = text.find_last_not_of(" \t\r\n");
+    return std::string(text.substr(begin, end - begin + 1));
+}
+
+std::vector<std::string> splitTopLevel(std::string_view text, char separator) {
+    std::vector<std::string> parts;
+    std::size_t depth = 0;
+    std::size_t start = 0;
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        const char c = text[i];
+        if (c == '(' || c == '[') {
+            ++depth;
+        } else if (c == ')' || c == ']') {
+            if (depth > 0) {
+                --depth;
+            }
+        } else if (c == separator && depth == 0) {
+            parts.push_back(trim(text.substr(start, i - start)));
+            start = i + 1;
+        }
+    }
+    parts.push_back(trim(text.substr(start)));
+    return parts;
+}
+
+bool parseWrapped(std::string_view text, std::string_view prefix,
+                  std::string &inner) {
+    const std::string head = std::string(prefix) + "(";
+    if (text.size() <= head.size() || !text.starts_with(head) ||
+        !text.ends_with(")")) {
+        return false;
+    }
+    inner =
+        std::string(text.substr(head.size(), text.size() - head.size() - 1));
+    return true;
+}
+
+bool parseItem(std::string_view text, std::string &name, std::string &inner) {
+    const auto open = text.find('(');
+    if (open == std::string_view::npos || !text.ends_with(")")) {
+        return false;
+    }
+    name = trim(text.substr(0, open));
+    inner = std::string(text.substr(open + 1, text.size() - open - 2));
+    return true;
+}
+
+const char *roleFromTag(std::string_view tag) {
+    if (tag == "bc_owner") {
+        return "owner";
+    }
+    if (tag == "bc_borrow") {
+        return "borrow";
+    }
+    if (tag == "bc_mut_borrow") {
+        return "mut_borrow";
+    }
+    return nullptr;
+}
+
+bool deniedBuiltin(std::string_view name) {
+    return name == "__builtin_object_size" ||
+           name == "__builtin_dynamic_object_size" ||
+           name == "__builtin_constant_p" || name == "__builtin_assume" ||
+           name == "__builtin_assume_aligned" || name == "alloca" ||
+           name == "__builtin_alloca" ||
+           name == "__builtin_alloca_with_align" ||
+           name == "__builtin_setjmp" || name == "__builtin_longjmp" ||
+           name.starts_with("__atomic_") || name.starts_with("__sync_") ||
+           name.starts_with("__c11_atomic_");
+}
+
+struct Points {
+    Sym start = -1;
+    Sym mid = -1;
+};
+
+struct GlobalInfo {
+    Sym place = -1;
+    clang::QualType type;
+    const VarDecl *decl = nullptr;
+};
+
+struct GlobalPending {
+    Sym place = -1;
+    Sym entry = -1;
+    const VarDecl *definition = nullptr;
+    const VarDecl *tentative = nullptr;
+};
+
+struct PendingAnnotation {
+    const clang::Decl *decl = nullptr;
+    Sym entity = -1;
+    const FunctionDecl *fn = nullptr;
+    Sym point = -1;
+    std::string text;
+};
+
+}
+
 class FactExtractorVisitor
     : public clang::RecursiveASTVisitor<FactExtractorVisitor> {
   public:
     FactExtractorVisitor(clang::ASTContext &context, Interner &interner,
-                         Facts &facts, PointSourceMap &point_loc)
+                         Facts &facts, PointSourceMap &point_loc, int tu_id)
         : context(context), interner(interner), facts(facts),
-          point_loc(point_loc), control(interner, facts),
-          places(interner, facts) {}
+          point_loc(point_loc), tu_id(tu_id) {}
 
-    bool VisitTranslationUnitDecl(clang::TranslationUnitDecl *tu);
+    bool VisitFunctionDecl(FunctionDecl *fd);
+    bool VisitVarDecl(VarDecl *vd);
+    bool VisitRecordDecl(RecordDecl *rd);
+    bool VisitEnumDecl(clang::EnumDecl *ed);
+    bool VisitTypedefDecl(TypedefDecl *td);
+    bool VisitFieldDecl(clang::FieldDecl *fd);
+    bool VisitDecl(clang::Decl *decl);
+
+    void finish();
 
   private:
-    void handleUnion(const RecordDecl *rd);
-    void handleUnion(const TypedefDecl *td);
-    void handleGlobal(const VarDecl *global);
     void handleFunction(const FunctionDecl *fd);
-
     void extractFunction(const FunctionDecl *fd, Sym fn);
-    void emitCfgEdges(const FunctionDecl *fd, Sym entry, Sym exit);
+    void emitCfg(const FunctionDecl *fd, Sym entry, Sym exit);
+    void decodeStmt(const Stmt *stmt, const Points &points);
+    void decodeDeclarator(const VarDecl *vd, Points points);
 
-    void decodeStmt(const Stmt *stmt);
-    void decodeDecl(const clang::DeclStmt *s, Sym point);
-    Sym decodeExpr(const clang::Expr *expr, Sym point);
-
-    Sym mintPoint(const Stmt *stmt);
-    Sym placeForVar(const VarDecl *var_decl);
-
-    static std::string getAnnotation(const clang::Decl *decl);
-    static bool isUnionType(clang::QualType qt);
-
-    void recordSourceRangeLoc(Sym point, const clang::SourceRange range);
-    void recordPointLoc(Sym point, const clang::Decl *decl);
-    void declKind(Sym place, std::string_view kind, std::string_view name);
+    Sym placeForVar(const VarDecl *vd);
+    Sym functionSym(const FunctionDecl *fd);
+    Sym returnEntity(Sym fn);
+    Sym fieldSym(const clang::FieldDecl *fd);
+    const clang::NamedDecl *findMember(const clang::RecordDecl *record,
+                                       std::string_view name) const;
+    Sym tagSym(const clang::RecordDecl *rd);
+    Sym tagSym(const clang::TagDecl *td);
     Sym typeSym(clang::QualType qt);
-    Sym argIndex(size_t index);
-    Sym stmtPoint(const Stmt *stmt) const;
+    Sym pointerPlace(Sym base, clang::QualType pointee = clang::QualType());
+    Sym fieldPlace(Sym base, const clang::FieldDecl *fd);
+    Sym indirectFieldPlace(Sym base, const clang::IndirectFieldDecl *fd);
+    Sym indexPlace(Sym base, std::string_view index,
+                   clang::QualType element_type);
+    Sym valueOfExpr(const clang::Expr *expr);
+    Sym placeOfExpr(const clang::Expr *expr);
+    Sym stringPlace(const clang::StringLiteral *lit);
+    Sym compoundPlace(const clang::CompoundLiteralExpr *lit);
+    Sym temporaryPlace(clang::QualType type, const clang::Expr *expr);
 
-    bool isPointerType(clang::QualType qt) const;
+    Sym decodeExpr(const clang::Expr *expr, const Points &points);
+    void emitOperand(Sym parent, Sym parent_start, const clang::Expr *child,
+                     unsigned index);
+    void linkChild(const clang::Expr *child, Sym parent_start);
+    void emitInitializer(Sym place, clang::QualType type,
+                         const clang::Expr *init, Sym point, bool is_static);
+    void emitZeroInitializer(Sym place, clang::QualType type, Sym point);
+    void emitVlaSizeEvents(clang::QualType type, Sym point);
+
+    void emitTypeEntity(Sym entity, clang::QualType qt, Sym point,
+                        std::string_view name, bool require_role);
+    void collectRoles(Sym entity, clang::QualType qt, unsigned level,
+                      bool require_role);
+    void emitTypeBody(clang::QualType qt, Sym type);
+    void emitFieldEntity(const clang::FieldDecl *fd);
+
+    void collectAnnotations(const clang::Decl *decl, Sym entity,
+                            const FunctionDecl *fn, Sym point);
+    void checkAttributes(const clang::Decl *decl, Sym entity,
+                         const clang::Attr *attr, Sym point);
+    void resolvePending();
+    void parseLifetimeBound(const PendingAnnotation &pending);
+    void parseGlobals(const PendingAnnotation &pending);
+    Sym resolveTarget(const PendingAnnotation &pending,
+                      std::string_view target);
+    Sym resolveGlobalPath(const PendingAnnotation &pending,
+                          std::string_view path);
+
+    Sym mintPoint(std::string_view label, const Stmt *stmt, bool start);
+    Sym declPoint(const clang::Decl *decl, std::string_view label);
+    Points mintPoints(const Stmt *stmt);
+    Points declaratorPoints(const VarDecl *vd);
+    Sym scopeSym(const Stmt *stmt);
+    const Stmt *normalizeScope(const Stmt *stmt) const;
+    void emitBlockEntry(const Stmt *trigger, Sym point);
+    void emitScopeEnd(const Stmt *trigger, Sym point);
+    void emitFullExprEnd(Sym point);
+    bool isFullExprRoot(const Stmt *stmt) const;
+    bool isSuppressedChild(const Stmt *stmt) const;
+    void buildParentMap(const Stmt *stmt);
+
+    Sym constValue(std::string_view kind);
+    Sym freshValue(std::string_view kind);
+    Sym unknownValue(Sym point);
+    void emitValueType(Sym value, clang::QualType type);
+    void emitStore(Sym point, Sym place, Sym value);
+    void emitLoad(Sym point, Sym place, Sym value);
+    void emitBind(Sym point, Sym place, Sym value);
+    void emitArith(Sym value, Sym lhs, Sym rhs, std::string_view op);
+    Sym emitCast(Sym source, const clang::CastExpr *cast);
+
+    void fail(Sym point, std::string_view reason);
+    void fail(const Stmt *stmt, std::string_view reason);
+    std::string provenance(const clang::Decl *decl) const;
+    bool isUserCode(const clang::Decl *decl) const;
+    bool isTrustedHeader(const clang::Decl *decl) const;
+    void recordLoc(Sym point, const clang::SourceRange range);
+    void recordLoc(Sym point, const clang::Decl *decl);
+    void declForm(Sym entity, const VarDecl *vd);
+    void recordGlobal(const VarDecl *vd, Sym place);
+
     bool typeContainsPointer(clang::QualType qt) const;
-    bool arrayElementContainsPointer(clang::QualType qt) const;
-    bool hasLifetimeBound(const FunctionDecl *fd) const;
-    bool hasRole(const clang::Decl *decl) const;
-
-    void emitDeclFacts(const clang::Decl *decl, Sym place, clang::QualType qt);
-
-    bool isAddressOf(const clang::Expr *expr) const;
-    const char *tag(const Stmt *stmt);
+    bool typeContainsArrayMember(clang::QualType qt) const;
+    bool typeIsVla(clang::QualType qt) const;
 
     clang::ASTContext &context;
     Interner &interner;
     Facts &facts;
     PointSourceMap &point_loc;
+    int tu_id;
 
     std::string current_fn;
     Sym current_fn_sym = -1;
-    Sym fn_exit = -1;
-    Sym current_point = -1;
+    Sym current_exit = -1;
+    const std::unordered_set<const Stmt *> *cfg_stmts = nullptr;
 
-    ControlBuilder control;
-    PlaceBuilder places;
-
-    std::unordered_map<const Stmt *, Sym> stmt_pt;
-    std::unordered_map<const clang::ValueDecl *, Sym> var_places;
-    std::unordered_map<std::string, Sym> place_cache;
-    std::unordered_map<std::string, Sym> type_cache;
-
-    // These are used to de-duplicate how many objs we track
-    // so we don't waste time processing unnecessary facts
-    // on the datalog side
-    std::unordered_set<Sym> declared_fn;
-    std::unordered_set<Sym> variadic_fn;
-    std::unordered_set<Sym> emitted_decl_facts;
+    std::unordered_map<const Stmt *, Points> stmt_points;
+    std::unordered_map<const VarDecl *, Points> declarator_pts;
+    std::unordered_map<const Stmt *, Sym> scope_syms;
+    std::unordered_map<const Stmt *, const Stmt *> parents;
+    std::unordered_map<const VarDecl *, Sym> var_places;
+    std::unordered_map<const clang::Decl *, Sym> canonical_syms;
+    std::unordered_map<const clang::FieldDecl *, Sym> field_syms;
+    std::unordered_map<const clang::TagDecl *, Sym> tag_syms;
+    std::unordered_map<std::string, Sym> type_syms;
+    std::unordered_map<std::string, Sym> const_values;
+    std::unordered_map<const clang::Expr *, Sym> expr_values;
+    std::unordered_map<std::string, Sym> child_places;
+    std::unordered_map<Sym, clang::QualType> place_types;
+    std::unordered_map<const clang::CompoundLiteralExpr *, Sym> compound_places;
+    std::unordered_map<const clang::StringLiteral *, Sym> string_places;
+    std::unordered_map<const VarDecl *, Sym> global_entries;
+    std::unordered_map<const VarDecl *, GlobalPending> global_pending;
+    std::unordered_map<Sym, Sym> return_entities;
+    std::unordered_map<std::string, GlobalInfo> global_names;
+    std::unordered_map<Sym, std::unordered_map<std::string, GlobalInfo>>
+        static_names;
+    std::unordered_map<Sym, std::vector<Sym>> scope_literals;
+    std::unordered_map<Sym, std::vector<Sym>> function_params;
+    std::unordered_map<Sym, Sym> function_returns;
+    std::unordered_set<Sym> seen_functions;
+    std::unordered_set<const Stmt *> decoded_stmts;
+    std::unordered_set<const VarDecl *> emitted_vars;
+    std::unordered_set<Sym> emitted_types;
+    std::unordered_set<const clang::TagDecl *> emitted_definitions;
+    std::unordered_set<Sym> emitted_entities;
+    std::unordered_set<Sym> emitted_fields;
+    std::unordered_set<const clang::Decl *> annotated_decls;
+    std::unordered_map<Sym, std::unordered_map<unsigned, Sym>> role_levels;
+    std::unordered_map<Sym, std::unordered_map<unsigned, bool>> explicit_roles;
+    std::unordered_set<Sym> required_role_entities;
+    std::vector<Sym> pending_temps;
+    std::vector<PendingAnnotation> pending;
+    std::uint64_t value_seq = 0;
+    std::uint64_t place_seq = 0;
+    std::uint64_t point_seq = 0;
+    std::uint64_t tag_seq = 0;
+    std::uint64_t field_seq = 0;
+    std::uint64_t entity_seq = 0;
 };
 
-/****************** Extractor public visitors ******************/
-
-bool FactExtractorVisitor::VisitTranslationUnitDecl(
-    clang::TranslationUnitDecl *tu) {
-    for (const clang::Decl *decl : tu->decls()) {
-        if (const auto *fd = dyn_cast<FunctionDecl>(decl)) {
-            handleFunction(fd);
-        } else if (const auto *global = dyn_cast<VarDecl>(decl)) {
-            handleGlobal(global);
-        } else if (const auto *record = dyn_cast<RecordDecl>(decl)) {
-            if (record->isUnion()) {
-                handleUnion(record);
-            }
-            // TODO: handle struct defs?
-        } else if (const auto *typedef_decl = dyn_cast<TypedefDecl>(decl)) {
-            if (isUnionType(typedef_decl->getUnderlyingType())) {
-                handleUnion(typedef_decl);
-            }
-        }
+bool FactExtractorVisitor::VisitFunctionDecl(FunctionDecl *fd) {
+    if (fd->isImplicit()) {
+        handleFunction(fd);
+        return true;
     }
-
-    return false;
+    if (clang::dyn_cast<FunctionDecl>(fd->getDeclContext()) != nullptr) {
+        fail(declPoint(fd, "nested-fn"), "nested function");
+        return true;
+    }
+    if (!isUserCode(fd)) {
+        handleFunction(fd);
+        return true;
+    }
+    handleFunction(fd);
+    return true;
 }
 
-/**************** Extractor private functions ****************/
-
-void FactExtractorVisitor::handleUnion(const RecordDecl *rd) {
-    const auto name = rd->getNameAsString();
-    const Sym at = control.point("union:" + name);
-    recordPointLoc(at, rd);
-    facts.union_decl.push_back({at, interner.intern(name)});
+bool FactExtractorVisitor::VisitVarDecl(VarDecl *vd) {
+    if (vd->isImplicit()) {
+        return true;
+    }
+    if (!isUserCode(vd) && !clang::isa<clang::ParmVarDecl>(vd)) {
+        return true;
+    }
+    const bool seen =
+        var_places.find(vd->getCanonicalDecl()) != var_places.end();
+    const Sym place = placeForVar(vd);
+    if (hasStaticStorage(vd)) {
+        recordGlobal(vd, place);
+    }
+    if (seen && !clang::isa<clang::ParmVarDecl>(vd) &&
+        (hasStaticStorage(vd) || vd->hasExternalStorage())) {
+        const Sym point = declPoint(vd, "decl");
+        emitTypeEntity(place, vd->getType(), point,
+                       std::string(interner.lookup(place)), true);
+        declForm(place, vd);
+        const FunctionDecl *owner =
+            clang::dyn_cast<FunctionDecl>(vd->getDeclContext());
+        collectAnnotations(vd, place, owner, point);
+    }
+    return true;
 }
 
-void FactExtractorVisitor::handleUnion(const TypedefDecl *td) {
-    const auto name = td->getNameAsString();
-    const Sym at = control.point("union:" + name);
-    recordPointLoc(at, td);
-    facts.union_decl.push_back({at, interner.intern(name)});
+bool FactExtractorVisitor::VisitRecordDecl(RecordDecl *rd) {
+    if (rd->isImplicit()) {
+        return true;
+    }
+    typeSym(context.getRecordType(rd));
+    return true;
 }
 
-void FactExtractorVisitor::handleGlobal(const VarDecl *global) {
-    const Sym place = placeForVar(global);
-    facts.global_var.push_back({place});
-
-    const auto varname = global->getNameAsString();
-    const Sym entry = control.point("global-entry:" + varname);
-    recordPointLoc(entry, global);
-    facts.global_entry.push_back({place, entry});
-
-    if (typeContainsPointer(global->getType()) &&
-        !isPointerType(global->getType())) {
-        declKind(place, "global pointer type", varname);
+bool FactExtractorVisitor::VisitEnumDecl(clang::EnumDecl *ed) {
+    if (ed->isImplicit()) {
+        return true;
     }
+    typeSym(context.getEnumType(ed));
+    return true;
+}
 
-    if (global->hasInit()) {
-        facts.var_init.push_back({place});
-        current_fn.clear();
-        current_fn_sym = -1;
-        fn_exit = -1;
-        current_point = entry;
-
-        // TODO: exprs
-        // const Sym value = decodeExpr(global->getInit(), entry);
-        // eventBind(place, value, entry);
-        if (clang::isa<clang::CallExpr>(
-                global->getInit()->IgnoreParenImpCasts())) {
-            facts.call_result_place.push_back({entry, place});
-        }
+bool FactExtractorVisitor::VisitTypedefDecl(TypedefDecl *td) {
+    if (td->isImplicit() || !isUserCode(td)) {
+        return true;
     }
+    const std::string name = td->getNameAsString();
+    const Sym alias =
+        interner.freshen("typedef:tu" + std::to_string(tu_id) + ":" + name +
+                         ":" + std::to_string(++entity_seq));
+    interner.set_display(alias, name);
+    const Sym point = declPoint(td, "typedef");
+    facts.decl_written_type.push_back(
+        {alias, typeSym(td->getUnderlyingType())});
+    facts.typedef_type.push_back({alias, typeSym(td->getUnderlyingType())});
+    emitTypeEntity(alias, td->getUnderlyingType(), point, name, false);
+    collectAnnotations(td, alias, nullptr, point);
+    return true;
+}
+
+bool FactExtractorVisitor::VisitFieldDecl(clang::FieldDecl *fd) {
+    if (fd->isImplicit()) {
+        return true;
+    }
+    emitFieldEntity(fd);
+    return true;
+}
+
+bool FactExtractorVisitor::VisitDecl(clang::Decl *decl) {
+    if (decl->isImplicit() || !isUserCode(decl)) {
+        return true;
+    }
+    switch (decl->getKind()) {
+    case clang::Decl::TranslationUnit:
+    case clang::Decl::Function:
+    case clang::Decl::Var:
+    case clang::Decl::ParmVar:
+    case clang::Decl::Field:
+    case clang::Decl::Record:
+    case clang::Decl::Enum:
+    case clang::Decl::EnumConstant:
+    case clang::Decl::Typedef:
+    case clang::Decl::StaticAssert:
+    case clang::Decl::IndirectField:
+    case clang::Decl::Empty:
+    case clang::Decl::ImplicitParam:
+        break;
+    default:
+        fail(declPoint(decl, "decl"),
+             std::string("unsupported declaration ") + decl->getDeclKindName());
+        break;
+    }
+    return true;
+}
+
+Sym FactExtractorVisitor::functionSym(const FunctionDecl *fd) {
+    const FunctionDecl *canon = fd->getCanonicalDecl();
+    if (const auto found = canonical_syms.find(canon);
+        found != canonical_syms.end()) {
+        return found->second;
+    }
+    const std::string name = canon->getNameAsString();
+    Sym sym = -1;
+    if (canon->getFormalLinkage() == clang::ExternalLinkage) {
+        sym = interner.intern("fn:" + name);
+    } else {
+        sym = interner.freshen("fn:tu" + std::to_string(tu_id) + ":" + name +
+                               ":" + std::to_string(++entity_seq));
+    }
+    interner.set_display(sym, name);
+    canonical_syms[canon] = sym;
+    canonical_syms[fd] = sym;
+    return sym;
+}
+
+Sym FactExtractorVisitor::returnEntity(Sym fn) {
+    if (const auto found = return_entities.find(fn);
+        found != return_entities.end()) {
+        return found->second;
+    }
+    const Sym entity = interner.freshen("return:" + std::to_string(fn));
+    return_entities[fn] = entity;
+    return entity;
+}
+
+static std::string linkageName(clang::Linkage linkage) {
+    switch (linkage) {
+    case clang::ExternalLinkage:
+        return "external";
+    case clang::InternalLinkage:
+        return "internal";
+    case clang::NoLinkage:
+        return "none";
+    default:
+        return "other";
+    }
+}
+
+static std::string functionForm(const FunctionDecl *fd) {
+    if (fd->isImplicit()) {
+        return "implicit";
+    }
+    if (!fd->doesThisDeclarationHaveABody()) {
+        return "declaration";
+    }
+    if (fd->getType()->getAs<clang::FunctionNoProtoType>() != nullptr) {
+        return "knr_definition";
+    }
+    if (fd->isInlineSpecified()) {
+        return "inline_definition";
+    }
+    return "definition";
 }
 
 void FactExtractorVisitor::handleFunction(const FunctionDecl *fd) {
-    const Sym fn = interner.intern(fd->getNameAsString());
-
-    if (declared_fn.insert(fn).second) {
-        const Sym decl_pt = control.point("fn-decl:" + fd->getNameAsString());
-        recordPointLoc(decl_pt, fd);
-        facts.fn_decl.push_back({fn, decl_pt});
+    const Sym fn = functionSym(fd);
+    seen_functions.insert(fn);
+    const Sym point = declPoint(fd, "fn-decl");
+    const std::string provenance_name = provenance(fd);
+    facts.decl_provenance.push_back({fn, interner.intern(provenance_name)});
+    facts.decl_name.push_back({fn, interner.intern(fd->getNameAsString())});
+    facts.fn_linkage.push_back(
+        {fn, interner.intern(linkageName(fd->getFormalLinkage()))});
+    facts.fn_decl.push_back({fn, point, interner.intern(functionForm(fd))});
+    if (fd->isNoReturn()) {
+        facts.fn_noreturn.push_back({fn});
     }
-
-    if (fd->isVariadic() && variadic_fn.insert(fn).second) {
+    if (fd->isVariadic()) {
         facts.fn_variadic.push_back({fn});
     }
+    if (fd->isInlineSpecified()) {
+        facts.fn_inline.push_back({fn});
+    }
+    collectAnnotations(fd, fn, fd, point);
 
-    // TODO: get the param idx to handle lifetime bounds properly
-    if (hasLifetimeBound(fd)) {
-        for (const clang::ParmVarDecl *param : fd->parameters()) {
-            if (isPointerType(param->getType())) {
-                facts.fn_lifetime_bound.push_back({fn, placeForVar(param)});
-            }
+    const clang::QualType return_type = fd->getReturnType();
+    const Sym ret = returnEntity(fn);
+    function_returns[fn] = ret;
+    facts.fn_return_entity.push_back({fn, ret});
+    facts.fn_return_type.push_back({fn, typeSym(return_type)});
+    facts.decl_written_type.push_back({ret, typeSym(return_type)});
+    facts.decl_adjusted_type.push_back({ret, typeSym(return_type)});
+    emitTypeEntity(ret, return_type, point, "return",
+                   provenance(fd) != "system");
 
-            // TODO: Handle structs passed by copy containing pointers?
-            // Probably better to do that at the call site...
+    for (unsigned i = 0; i < fd->getNumParams(); ++i) {
+        const clang::ParmVarDecl *param = fd->getParamDecl(i);
+        const Sym place = placeForVar(param);
+        const Sym index = interner.intern("arg:" + std::to_string(i));
+        facts.fn_param.push_back({fn, index, place});
+        facts.param_idx.push_back({fn, index, place});
+        function_params[fn].push_back(place);
+        const Sym param_point = declPoint(param, "param-decl");
+        std::string param_name = param->getNameAsString();
+        if (param_name.empty()) {
+            param_name = "<unnamed parameter " + std::to_string(i) + ">";
+        }
+        emitTypeEntity(place, param->getType(), param_point, param_name,
+                       provenance(fd) != "system");
+        collectAnnotations(param, place, fd, param_point);
+        if (param->isKNRPromoted()) {
+            facts.knr_promoted.push_back({place, fn});
         }
     }
 
-    // TODO: test unbodied fn errors across TUs
-    if (fd->doesThisDeclarationHaveABody()) {
-        extractFunction(fd, fn);
+    if (!fd->doesThisDeclarationHaveABody()) {
+        return;
+    }
+    facts.fn_defined.push_back({fn});
+    if (provenance_name == "system") {
+        const Sym unchecked = declPoint(fd, "unchecked-def");
+        facts.fn_unchecked.push_back({fn, unchecked});
+        return;
+    }
+    extractFunction(fd, fn);
+}
+
+std::string FactExtractorVisitor::provenance(const clang::Decl *decl) const {
+    if (decl->isImplicit()) {
+        return "system";
+    }
+    const clang::SourceLocation loc = decl->getLocation();
+    if (loc.isInvalid()) {
+        return "user";
+    }
+    const clang::SourceManager &sm = context.getSourceManager();
+    if (sm.isInMainFile(loc)) {
+        return "user";
+    }
+    if (!sm.isInSystemHeader(loc)) {
+        return "user";
+    }
+    if (isTrustedHeader(decl)) {
+        return "trusted";
+    }
+    return "system";
+}
+
+bool FactExtractorVisitor::isTrustedHeader(const clang::Decl *decl) const {
+#ifdef BCHK_INCLUDE_HEADER
+    const clang::SourceManager &sm = context.getSourceManager();
+    const std::string file = sm.getFilename(decl->getLocation()).str();
+    return file == BCHK_INCLUDE_HEADER;
+#else
+    (void)decl;
+    return false;
+#endif
+}
+
+bool FactExtractorVisitor::isUserCode(const clang::Decl *decl) const {
+    return provenance(decl) != "system";
+}
+
+Sym FactExtractorVisitor::declPoint(const clang::Decl *decl,
+                                    std::string_view label) {
+    const Sym point = interner.freshen("point:" + std::string(label) + ":" +
+                                       std::to_string(++point_seq));
+    facts.point.push_back({point});
+    facts.point_phase.push_back({point, interner.intern("mid")});
+    recordLoc(point, decl);
+    return point;
+}
+
+void FactExtractorVisitor::declForm(Sym entity, const VarDecl *vd) {
+    std::string form = "local";
+    if (clang::isa<clang::ParmVarDecl>(vd)) {
+        form = "parameter";
+    } else if (vd->isStaticLocal()) {
+        form = "static_local";
+    } else if (hasStaticStorage(vd) || vd->hasExternalStorage()) {
+        switch (vd->isThisDeclarationADefinition()) {
+        case VarDecl::DeclarationOnly:
+            form = "declaration";
+            break;
+        case VarDecl::TentativeDefinition:
+            form = "tentative";
+            break;
+        case VarDecl::Definition:
+            form = "definition";
+            break;
+        }
+    }
+    facts.decl_form.push_back({entity, interner.intern(form)});
+}
+
+static std::string storageName(const VarDecl *vd) {
+    if (vd->getTLSKind() != VarDecl::TLS_None) {
+        return "thread";
+    }
+    if (hasStaticStorage(vd)) {
+        return "static";
+    }
+    return "automatic";
+}
+
+void FactExtractorVisitor::recordGlobal(const VarDecl *vd, Sym place) {
+    const VarDecl *canon = vd->getCanonicalDecl();
+    Sym entry = -1;
+    if (const auto found = global_entries.find(canon);
+        found != global_entries.end()) {
+        entry = found->second;
+    } else {
+        entry = declPoint(vd, "global-entry");
+        global_entries[canon] = entry;
+        facts.global_var.push_back({place});
+        facts.global_entry.push_back({place, entry});
+    }
+
+    const GlobalInfo info{place, vd->getType(), vd};
+    const std::string name = vd->getNameAsString();
+    if (vd->isStaticLocal()) {
+        if (const auto *owner =
+                clang::dyn_cast<FunctionDecl>(vd->getDeclContext())) {
+            static_names[functionSym(owner)][name] = info;
+        }
+    } else if (vd->isFileVarDecl()) {
+        global_names[name] = info;
+    } else if (vd->hasExternalStorage()) {
+        global_names[name] = info;
+    }
+
+    GlobalPending &pending = global_pending[canon];
+    pending.place = place;
+    pending.entry = entry;
+    switch (vd->isThisDeclarationADefinition()) {
+    case VarDecl::Definition:
+        pending.definition = vd;
+        break;
+    case VarDecl::TentativeDefinition:
+        if (pending.tentative == nullptr) {
+            pending.tentative = vd;
+        }
+        break;
+    case VarDecl::DeclarationOnly:
+        break;
+    }
+}
+
+Sym FactExtractorVisitor::placeForVar(const VarDecl *vd) {
+    const VarDecl *canon = vd->getCanonicalDecl();
+    if (const auto found = var_places.find(canon); found != var_places.end()) {
+        var_places[vd] = found->second;
+        return found->second;
+    }
+    if (const auto found = var_places.find(vd); found != var_places.end()) {
+        return found->second;
+    }
+
+    const std::string name = vd->getNameAsString();
+    std::string display = name;
+    if (display.empty()) {
+        if (const auto *param = clang::dyn_cast<clang::ParmVarDecl>(vd)) {
+            display = "<unnamed parameter " +
+                      std::to_string(param->getFunctionScopeIndex()) + ">";
+        } else {
+            display = "<unnamed object>";
+        }
+    }
+    Sym place = -1;
+    if (const auto *param = clang::dyn_cast<clang::ParmVarDecl>(vd)) {
+        const auto *owner =
+            clang::dyn_cast<FunctionDecl>(param->getDeclContext());
+        const Sym fn = owner != nullptr ? functionSym(owner) : current_fn_sym;
+        place =
+            interner.freshen("param:" + std::to_string(fn) + ":" +
+                             std::to_string(param->getFunctionScopeIndex()));
+    } else if (vd->hasExternalStorage() && vd->isLocalVarDecl()) {
+        if (const auto found = global_names.find(name);
+            found != global_names.end()) {
+            place = found->second.place;
+        }
+    }
+    if (place < 0) {
+        if (vd->hasGlobalStorage() &&
+            vd->getFormalLinkage() == clang::ExternalLinkage &&
+            vd->isFileVarDecl()) {
+            place = interner.intern("var:" + name);
+        } else {
+            place = interner.freshen("var:tu" + std::to_string(tu_id) + ":" +
+                                     name + ":" + std::to_string(++place_seq));
+        }
+    }
+    interner.set_display(place, display);
+    var_places[canon] = place;
+    var_places[vd] = place;
+    if (!emitted_vars.insert(canon).second) {
+        return place;
+    }
+
+    facts.place_type.push_back({place, typeSym(vd->getType())});
+    place_types[place] = vd->getType();
+    facts.place_name.push_back({place, interner.intern(display)});
+    facts.place_storage.push_back({place, interner.intern(storageName(vd))});
+    const Sym point = declPoint(vd, "decl");
+    facts.decl_written_type.push_back({place, typeSym(writtenType(vd))});
+    facts.decl_adjusted_type.push_back({place, typeSym(vd->getType())});
+    facts.decl_provenance.push_back({place, interner.intern(provenance(vd))});
+    declForm(place, vd);
+    if (!clang::isa<clang::ParmVarDecl>(vd)) {
+        emitTypeEntity(place, vd->getType(), point, name,
+                       provenance(vd) != "system");
+    }
+    const FunctionDecl *owner_fn =
+        clang::dyn_cast<FunctionDecl>(vd->getDeclContext());
+    if (!clang::isa<clang::ParmVarDecl>(vd)) {
+        collectAnnotations(vd, place, owner_fn, point);
+    }
+
+    if (hasStaticStorage(vd)) {
+        recordGlobal(vd, place);
+    } else if (!clang::isa<clang::ParmVarDecl>(vd)) {
+        if (const auto *owner =
+                clang::dyn_cast<FunctionDecl>(vd->getDeclContext())) {
+            facts.local_var.push_back({functionSym(owner), place});
+        }
+    }
+    return place;
+}
+
+namespace {
+
+Sym argIndexSym(Interner &interner, std::size_t index) {
+    return interner.intern("arg:" + std::to_string(index));
+}
+
+std::string qualifierSuffix(clang::QualType qt) {
+    std::string suffix;
+    if (qt.isConstQualified()) {
+        suffix += " const";
+    }
+    if (qt.isVolatileQualified()) {
+        suffix += " volatile";
+    }
+    if (qt.isRestrictQualified()) {
+        suffix += " restrict";
+    }
+    return suffix;
+}
+
+std::string arraySizeKey(const clang::ArrayType *array) {
+    if (const auto *fixed = clang::dyn_cast<clang::ConstantArrayType>(array)) {
+        return "size:" + apIntToString(fixed->getSize());
+    }
+    if (clang::isa<clang::IncompleteArrayType>(array)) {
+        return "incomplete";
+    }
+    if (clang::isa<clang::VariableArrayType>(array)) {
+        return "vla";
+    }
+    return "unsupported";
+}
+
+}
+
+Sym FactExtractorVisitor::tagSym(const RecordDecl *rd) {
+    return tagSym(static_cast<const clang::TagDecl *>(rd));
+}
+
+Sym FactExtractorVisitor::tagSym(const clang::TagDecl *td) {
+    const clang::TagDecl *canon = td->getCanonicalDecl();
+    if (const auto found = tag_syms.find(canon); found != tag_syms.end()) {
+        return found->second;
+    }
+    const std::string name = td->getNameAsString();
+    const Sym sym = interner.freshen(
+        "tag:tu" + std::to_string(tu_id) + ":" + td->getKindName().str() + ":" +
+        (name.empty() ? "anonymous" : name) + ":" + std::to_string(++tag_seq));
+    interner.set_display(sym,
+                         (td->getKindName().str() + " " +
+                          (name.empty() ? std::string("(anonymous)") : name)));
+    tag_syms[canon] = sym;
+    tag_syms[td] = sym;
+    return sym;
+}
+
+Sym FactExtractorVisitor::fieldSym(const clang::FieldDecl *fd) {
+    if (const auto found = field_syms.find(fd); found != field_syms.end()) {
+        return found->second;
+    }
+    const std::string name = fd->getNameAsString();
+    const Sym sym = interner.freshen(
+        "field:" + (name.empty() ? std::string("<anonymous>") : name) + ":" +
+        std::to_string(++field_seq));
+    interner.set_display(sym, name.empty() ? "<anonymous field>" : name);
+    field_syms[fd] = sym;
+    facts.field_name.push_back({sym, interner.intern(name)});
+    facts.field_index.push_back(
+        {sym, interner.intern(std::to_string(fd->getFieldIndex()))});
+    facts.field_offset.push_back(
+        {sym, interner.intern(std::to_string(context.getFieldOffset(fd)))});
+    if (fd->isBitField()) {
+        facts.field_bitwidth.push_back(
+            {sym,
+             interner.intern(std::to_string(fd->getBitWidthValue(context)))});
+    }
+    return sym;
+}
+
+void FactExtractorVisitor::emitFieldEntity(const clang::FieldDecl *fd) {
+    const Sym sym = fieldSym(fd);
+    if (!emitted_fields.insert(sym).second) {
+        return;
+    }
+    const Sym point = declPoint(fd, "field");
+    const std::string name = fd->getNameAsString();
+    const std::string display =
+        name.empty() ? std::string("<anonymous field>") : name;
+    facts.decl_written_type.push_back({sym, typeSym(fd->getType())});
+    facts.decl_adjusted_type.push_back({sym, typeSym(fd->getType())});
+    facts.decl_form.push_back({sym, interner.intern("field")});
+    facts.decl_provenance.push_back({sym, interner.intern(provenance(fd))});
+    emitTypeEntity(sym, fd->getType(), point, display,
+                   provenance(fd) != "system");
+    collectAnnotations(fd, sym, nullptr, point);
+}
+
+Sym FactExtractorVisitor::typeSym(clang::QualType qt) {
+    if (qt.isNull()) {
+        return interner.intern("type:null");
+    }
+    if (current_fn_sym >= 0) {
+        if (const auto *type_of_expr = qt->getAs<clang::TypeOfExprType>()) {
+            const clang::Expr *operand = type_of_expr->getUnderlyingExpr();
+            if (operand != nullptr &&
+                operand->getType()->isVariablyModifiedType()) {
+                valueOfExpr(operand);
+            }
+        }
+    }
+    const clang::QualType canonical = qt.getCanonicalType();
+    if (canonical.isNull()) {
+        return interner.intern("type:null");
+    }
+    if (const auto *record = canonical->getAs<clang::RecordType>()) {
+        const Sym type = tagSym(record->getDecl());
+        const clang::TagDecl *definition = record->getDecl()->getDefinition();
+        if (definition != nullptr) {
+            if (emitted_definitions.insert(definition).second) {
+                emitTypeBody(canonical, type);
+            }
+        } else if (emitted_types.insert(type).second) {
+            emitTypeBody(canonical, type);
+        }
+        return type;
+    }
+    if (const auto *enum_type = canonical->getAs<clang::EnumType>()) {
+        const Sym type = tagSym(enum_type->getDecl());
+        const clang::TagDecl *definition =
+            enum_type->getDecl()->getDefinition();
+        if (definition != nullptr) {
+            if (emitted_definitions.insert(definition).second) {
+                emitTypeBody(canonical, type);
+            }
+        } else if (emitted_types.insert(type).second) {
+            emitTypeBody(canonical, type);
+        }
+        return type;
+    }
+
+    std::string key;
+    if (const auto *pointer = canonical->getAs<clang::PointerType>()) {
+        key = "ptr:" + std::to_string(typeSym(pointer->getPointeeType()));
+    } else if (const auto *array =
+                   clang::dyn_cast<clang::ArrayType>(canonical.getTypePtr())) {
+        key = "arr:" + std::to_string(typeSym(array->getElementType())) + ":" +
+              arraySizeKey(array);
+    } else if (canonical->isFunctionType()) {
+        const auto *function =
+            clang::dyn_cast<clang::FunctionType>(canonical.getTypePtr());
+        key = "fn:" + std::to_string(typeSym(function->getReturnType()));
+        if (const auto *proto = canonical->getAs<clang::FunctionProtoType>()) {
+            for (unsigned i = 0; i < proto->getNumParams(); ++i) {
+                key += ":" + std::to_string(typeSym(proto->getParamType(i)));
+            }
+            if (proto->isVariadic()) {
+                key += ":...";
+            }
+        } else {
+            key += ":noproto";
+        }
+    } else if (const auto *atomic = canonical->getAs<clang::AtomicType>()) {
+        key = "atomic:" + std::to_string(typeSym(atomic->getValueType()));
+    } else if (const auto *complex = canonical->getAs<clang::ComplexType>()) {
+        key = "complex:" + std::to_string(typeSym(complex->getElementType()));
+    } else if (const auto *bitint = canonical->getAs<clang::BitIntType>()) {
+        key = "bitint:" + std::to_string(bitint->getNumBits()) +
+              (bitint->isSigned() ? ":signed" : ":unsigned");
+    } else if (canonical->isNullPtrType()) {
+        key = "nullptr";
+    } else if (canonical->isVoidType()) {
+        key = "void";
+    } else if (canonical->isBooleanType()) {
+        key = "boolean";
+    } else if (canonical->isIntegerType()) {
+        key = "integer:" + canonical.getUnqualifiedType().getAsString();
+    } else if (canonical->isFloatingType()) {
+        key = "floating:" + canonical.getUnqualifiedType().getAsString();
+    } else {
+        key = "unsupported:" + canonical.getAsString();
+    }
+    key += qualifierSuffix(canonical);
+
+    if (const auto found = type_syms.find(key); found != type_syms.end()) {
+        return found->second;
+    }
+    const Sym type = interner.freshen("type:" + key);
+    interner.set_display(type, qt.getAsString());
+    type_syms[key] = type;
+    if (emitted_types.insert(type).second) {
+        emitTypeBody(canonical, type);
+    }
+    return type;
+}
+
+void FactExtractorVisitor::emitTypeBody(clang::QualType qt, Sym type) {
+    const clang::Type *t = qt.getTypePtr();
+    if (t == nullptr) {
+        facts.type_kind.push_back({type, interner.intern("unsupported")});
+        return;
+    }
+    if (qt.isConstQualified()) {
+        facts.type_qual.push_back({type, interner.intern("const")});
+    }
+    if (qt.isVolatileQualified()) {
+        facts.type_qual.push_back({type, interner.intern("volatile")});
+    }
+    if (qt.isRestrictQualified()) {
+        facts.type_qual.push_back({type, interner.intern("restrict")});
+    }
+
+    if (const auto *pointer = qt->getAs<clang::PointerType>()) {
+        facts.type_kind.push_back({type, interner.intern("pointer")});
+        facts.type_pointee.push_back(
+            {type, typeSym(pointer->getPointeeType())});
+    } else if (const auto *array =
+                   clang::dyn_cast<clang::ArrayType>(qt.getTypePtr())) {
+        facts.type_kind.push_back({type, interner.intern("array")});
+        facts.type_element.push_back({type, typeSym(array->getElementType())});
+        std::string size = "*";
+        std::string kind = arraySizeKey(array);
+        if (const auto *fixed =
+                clang::dyn_cast<clang::ConstantArrayType>(array)) {
+            size = apIntToString(fixed->getSize());
+            kind = "fixed";
+        } else if (clang::isa<clang::IncompleteArrayType>(array)) {
+            size = "[]";
+            kind = "incomplete";
+        } else if (clang::isa<clang::VariableArrayType>(array)) {
+            size = "*";
+            kind = "vla";
+        }
+        facts.type_array_size.push_back(
+            {type, interner.intern(size), interner.intern(kind)});
+    } else if (qt->isFunctionType()) {
+        facts.type_kind.push_back({type, interner.intern("function")});
+        const auto *function =
+            clang::dyn_cast<clang::FunctionType>(qt.getTypePtr());
+        facts.type_fn_result.push_back(
+            {type, typeSym(function->getReturnType())});
+        if (const auto *proto = qt->getAs<clang::FunctionProtoType>()) {
+            for (unsigned i = 0; i < proto->getNumParams(); ++i) {
+                facts.type_fn_param.push_back(
+                    {type, argIndexSym(interner, i),
+                     typeSym(proto->getParamType(i))});
+            }
+            if (proto->isVariadic()) {
+                facts.type_fn_variadic.push_back({type});
+            }
+        }
+    } else if (const auto *record = qt->getAs<clang::RecordType>()) {
+        const clang::RecordDecl *decl = record->getDecl();
+        facts.type_kind.push_back(
+            {type, interner.intern(decl->isUnion() ? "union" : "record")});
+        const bool complete = !qt->isIncompleteType();
+        facts.type_complete.push_back(
+            {type, interner.intern(complete ? "true" : "false")});
+        if (const clang::RecordDecl *definition = decl->getDefinition()) {
+            for (const clang::FieldDecl *field : definition->fields()) {
+                facts.type_field.push_back(
+                    {type, fieldSym(field), typeSym(field->getType())});
+            }
+        }
+    } else if (const auto *enum_type = qt->getAs<clang::EnumType>()) {
+        facts.type_kind.push_back({type, interner.intern("enum")});
+        const bool complete = !qt->isIncompleteType();
+        facts.type_complete.push_back(
+            {type, interner.intern(complete ? "true" : "false")});
+        const clang::EnumDecl *decl = enum_type->getDecl();
+        for (const clang::EnumConstantDecl *constant : decl->enumerators()) {
+            facts.enum_constant.push_back(
+                {type, interner.intern(constant->getNameAsString()),
+                 interner.intern(apIntToString(constant->getInitVal()))});
+        }
+    } else if (const auto *atomic = qt->getAs<clang::AtomicType>()) {
+        facts.type_kind.push_back({type, interner.intern("atomic")});
+        facts.type_element.push_back({type, typeSym(atomic->getValueType())});
+    } else if (const auto *complex = qt->getAs<clang::ComplexType>()) {
+        facts.type_kind.push_back({type, interner.intern("complex")});
+        facts.type_element.push_back(
+            {type, typeSym(complex->getElementType())});
+    } else if (qt->isBitIntType()) {
+        facts.type_kind.push_back({type, interner.intern("bitint")});
+    } else if (qt->isNullPtrType()) {
+        facts.type_kind.push_back({type, interner.intern("nullptr")});
+    } else if (qt->isVoidType()) {
+        facts.type_kind.push_back({type, interner.intern("void")});
+    } else if (qt->isBooleanType()) {
+        facts.type_kind.push_back({type, interner.intern("boolean")});
+    } else if (qt->isIntegerType()) {
+        facts.type_kind.push_back({type, interner.intern("integer")});
+    } else if (qt->isFloatingType()) {
+        facts.type_kind.push_back({type, interner.intern("floating")});
+    } else {
+        facts.type_kind.push_back({type, interner.intern("unsupported")});
+        fail(-1, "unsupported type " + qt.getAsString());
+        return;
+    }
+
+    if (!qt->isFunctionType() && !qt->isVoidType() && !typeIsVla(qt) &&
+        !qt->isIncompleteType()) {
+        facts.type_size.push_back(
+            {type, interner.intern(std::to_string(
+                       context.getTypeSizeInChars(qt).getQuantity()))});
+        facts.type_align.push_back(
+            {type, interner.intern(std::to_string(
+                       context.getTypeAlignInChars(qt).getQuantity()))});
+    }
+}
+
+void FactExtractorVisitor::emitTypeEntity(Sym entity, clang::QualType qt,
+                                          Sym point, std::string_view name,
+                                          bool require_role) {
+    facts.decl_point.push_back({entity, point});
+    if (!name.empty()) {
+        facts.decl_name.push_back({entity, interner.intern(name)});
+    }
+    collectRoles(entity, qt, 0, require_role);
+}
+
+void FactExtractorVisitor::collectRoles(Sym entity, clang::QualType qt,
+                                        unsigned level, bool require_role) {
+    if (qt.isNull()) {
+        return;
+    }
+    if (require_role) {
+        required_role_entities.insert(entity);
+    }
+
+    std::string role;
+    bool has_role = false;
+    std::vector<std::string> other;
+    clang::QualType current = qt;
+    for (unsigned guard = 0; guard < 64 && !current.isNull(); ++guard) {
+        if (const auto *attributed = current->getAs<clang::AttributedType>()) {
+#if LLVM_VERSION_MAJOR >= 16
+            if (const auto *annotation =
+                    clang::dyn_cast<clang::AnnotateTypeAttr>(
+                        attributed->getAttr())) {
+                const std::string text = annotation->getAnnotation().str();
+                const clang::QualType modified = attributed->getModifiedType();
+                const bool pointer_target =
+                    !modified.isNull() && modified->isPointerType() &&
+                    !modified->getPointeeType()->isFunctionType();
+                if (const char *found = roleFromTag(text);
+                    found != nullptr && pointer_target) {
+                    role = found;
+                    has_role = true;
+                } else {
+                    other.push_back(text);
+                }
+            }
+#endif
+            current = attributed->getModifiedType();
+            continue;
+        }
+        if (const auto *alias = current->getAs<clang::TypedefType>()) {
+            current = alias->getDecl()->getUnderlyingType();
+            continue;
+        }
+        if (const auto *elaborated = current->getAs<clang::ElaboratedType>()) {
+            current = elaborated->getNamedType();
+            continue;
+        }
+        if (const auto *paren = current->getAs<clang::ParenType>()) {
+            current = paren->getInnerType();
+            continue;
+        }
+        if (const auto *automatic = current->getAs<clang::AutoType>()) {
+            current = automatic->getDeducedType();
+            continue;
+        }
+        if (const auto *type_of = current->getAs<clang::TypeOfType>()) {
+            current = type_of->getUnderlyingType();
+            continue;
+        }
+        if (const auto *type_of_expr =
+                current->getAs<clang::TypeOfExprType>()) {
+            current = type_of_expr->getUnderlyingExpr()->getType();
+            continue;
+        }
+        break;
+    }
+
+    for (const std::string &text : other) {
+        facts.entity_annotation.push_back({entity, interner.intern(text)});
+    }
+    if (current.isNull()) {
+        return;
+    }
+    if (const auto *decayed = current->getAs<clang::DecayedType>()) {
+        const Sym index = interner.intern("level:" + std::to_string(level));
+        const Sym type = typeSym(current);
+        facts.pointer_level.push_back({entity, index, type});
+        role_levels[entity][level] = type;
+        collectRoles(entity, decayed->getPointeeType(), level + 1,
+                     require_role);
+        return;
+    }
+    if (const auto *pointer = current->getAs<clang::PointerType>()) {
+        if (!pointer->getPointeeType()->isFunctionType()) {
+            const Sym index = interner.intern("level:" + std::to_string(level));
+            const Sym type = typeSym(current);
+            facts.pointer_level.push_back({entity, index, type});
+            role_levels[entity][level] = type;
+            if (has_role) {
+                explicit_roles[entity][level] = true;
+                facts.pointer_role.push_back(
+                    {entity, index, interner.intern(role)});
+            }
+            collectRoles(entity, pointer->getPointeeType(), level + 1,
+                         require_role);
+            return;
+        }
+        collectRoles(entity, pointer->getPointeeType(), level, require_role);
+        return;
+    }
+    if (const auto *array =
+            clang::dyn_cast<clang::ArrayType>(current.getTypePtr())) {
+        collectRoles(entity, array->getElementType(), level, require_role);
+        return;
+    }
+    if (const auto *atomic = current->getAs<clang::AtomicType>()) {
+        collectRoles(entity, atomic->getValueType(), level, require_role);
+        return;
+    }
+}
+
+Sym FactExtractorVisitor::mintPoint(std::string_view label, const Stmt *stmt,
+                                    bool start) {
+    const Sym point = interner.freshen("point:" + std::string(label) + ":" +
+                                       (start ? "start:" : "mid:") +
+                                       std::to_string(++point_seq));
+    facts.point.push_back({point});
+    facts.point_phase.push_back(
+        {point, interner.intern(start ? "start" : "mid")});
+    if (stmt != nullptr) {
+        recordLoc(point, stmt->getSourceRange());
+    }
+    return point;
+}
+
+Points FactExtractorVisitor::mintPoints(const Stmt *stmt) {
+    if (const auto found = stmt_points.find(stmt); found != stmt_points.end()) {
+        return found->second;
+    }
+    Points points;
+    points.start = mintPoint("stmt", stmt, true);
+    points.mid = mintPoint("stmt", stmt, false);
+    facts.cfg_edge.push_back({points.start, points.mid});
+    stmt_points[stmt] = points;
+    return points;
+}
+
+Points FactExtractorVisitor::declaratorPoints(const VarDecl *vd) {
+    if (const auto found = declarator_pts.find(vd);
+        found != declarator_pts.end()) {
+        return found->second;
+    }
+    Points points;
+    points.start = interner.freshen("point:declarator:start:" +
+                                    std::to_string(++point_seq));
+    points.mid =
+        interner.freshen("point:declarator:mid:" + std::to_string(++point_seq));
+    facts.point.push_back({points.start});
+    facts.point.push_back({points.mid});
+    facts.point_phase.push_back({points.start, interner.intern("start")});
+    facts.point_phase.push_back({points.mid, interner.intern("mid")});
+    recordLoc(points.start, vd->getSourceRange());
+    recordLoc(points.mid, vd->getSourceRange());
+    facts.cfg_edge.push_back({points.start, points.mid});
+    declarator_pts[vd] = points;
+    return points;
+}
+
+const Stmt *FactExtractorVisitor::normalizeScope(const Stmt *stmt) const {
+    const Stmt *current = stmt;
+    while (current != nullptr) {
+        if (clang::isa<clang::CompoundStmt>(current) ||
+            clang::isa<clang::IfStmt>(current) ||
+            clang::isa<clang::WhileStmt>(current) ||
+            clang::isa<clang::DoStmt>(current) ||
+            clang::isa<clang::ForStmt>(current) ||
+            clang::isa<clang::SwitchStmt>(current)) {
+            return current;
+        }
+        const auto found = parents.find(current);
+        if (found == parents.end()) {
+            break;
+        }
+        current = found->second;
+    }
+    return stmt;
+}
+
+Sym FactExtractorVisitor::scopeSym(const Stmt *stmt) {
+    const Stmt *scope_stmt = normalizeScope(stmt);
+    if (scope_stmt == nullptr) {
+        return interner.freshen("scope:anonymous:" +
+                                std::to_string(++entity_seq));
+    }
+    if (const auto found = scope_syms.find(scope_stmt);
+        found != scope_syms.end()) {
+        return found->second;
+    }
+    const Sym scope = interner.freshen(std::string("scope:") +
+                                       scope_stmt->getStmtClassName() + ":" +
+                                       std::to_string(++entity_seq));
+    scope_syms[scope_stmt] = scope;
+    return scope;
+}
+
+void FactExtractorVisitor::recordLoc(Sym point,
+                                     const clang::SourceRange range) {
+    if (range.isInvalid()) {
+        return;
+    }
+    const clang::SourceManager &sm = context.getSourceManager();
+    const clang::PresumedLoc begin = sm.getPresumedLoc(range.getBegin());
+    const clang::PresumedLoc end = sm.getPresumedLoc(range.getEnd());
+    if (begin.isValid() && end.isValid()) {
+        point_loc[point] = {begin.getFilename(), begin.getLine(),
+                            begin.getColumn(), end.getLine(), end.getColumn()};
+    }
+}
+
+void FactExtractorVisitor::recordLoc(Sym point, const clang::Decl *decl) {
+    recordLoc(point, decl->getSourceRange());
+}
+
+bool FactExtractorVisitor::isSuppressedChild(const Stmt *stmt) const {
+    auto inside = [&](const Stmt *result, const Stmt *ancestor) {
+        const Stmt *walk = stmt;
+        while (walk != ancestor) {
+            if (walk == result) {
+                return true;
+            }
+            const auto found = parents.find(walk);
+            if (found == parents.end()) {
+                break;
+            }
+            walk = found->second;
+        }
+        return false;
+    };
+    const Stmt *current = stmt;
+    while (true) {
+        const auto found = parents.find(current);
+        if (found == parents.end()) {
+            return false;
+        }
+        const Stmt *parent = found->second;
+        if (const auto *selection =
+                clang::dyn_cast<clang::GenericSelectionExpr>(parent)) {
+            return !inside(selection->getResultExpr(), parent);
+        }
+        if (const auto *choose = clang::dyn_cast<clang::ChooseExpr>(parent)) {
+            return !inside(choose->getChosenSubExpr(), parent);
+        }
+        if (const auto *trait =
+                clang::dyn_cast<clang::UnaryExprOrTypeTraitExpr>(parent)) {
+            if (trait->getKind() != clang::UETT_SizeOf ||
+                trait->isArgumentType()) {
+                return true;
+            }
+            const clang::Expr *argument = trait->getArgumentExpr();
+            return argument == nullptr || !typeIsVla(argument->getType());
+        }
+        current = parent;
+    }
+}
+
+void FactExtractorVisitor::buildParentMap(const Stmt *stmt) {
+    if (stmt == nullptr) {
+        return;
+    }
+    for (const Stmt *child : stmt->children()) {
+        if (child != nullptr) {
+            parents[child] = stmt;
+            buildParentMap(child);
+        }
+    }
+}
+
+bool FactExtractorVisitor::isFullExprRoot(const Stmt *stmt) const {
+    if (stmt == nullptr) {
+        return false;
+    }
+    if (clang::isa<clang::ReturnStmt>(stmt)) {
+        return true;
+    }
+    if (!clang::isa<clang::Expr>(stmt)) {
+        return false;
+    }
+    const auto found = parents.find(stmt);
+    if (found == parents.end()) {
+        return true;
+    }
+    const Stmt *parent = found->second;
+    if (clang::isa<clang::Expr>(parent)) {
+        return false;
+    }
+    if (clang::isa<clang::DeclStmt>(parent) ||
+        clang::isa<clang::ReturnStmt>(parent)) {
+        return false;
+    }
+    return clang::isa<clang::CompoundStmt>(parent) ||
+           clang::isa<clang::IfStmt>(parent) ||
+           clang::isa<clang::WhileStmt>(parent) ||
+           clang::isa<clang::DoStmt>(parent) ||
+           clang::isa<clang::ForStmt>(parent) ||
+           clang::isa<clang::SwitchStmt>(parent) ||
+           clang::isa<clang::CaseStmt>(parent) ||
+           clang::isa<clang::DefaultStmt>(parent) ||
+           clang::isa<clang::LabelStmt>(parent) ||
+           clang::isa<clang::AttributedStmt>(parent);
+}
+
+void FactExtractorVisitor::emitFullExprEnd(Sym point) {
+    facts.full_expr_end.push_back({point});
+    for (const Sym temporary : pending_temps) {
+        facts.lifetime_end.push_back({temporary, point});
+    }
+    pending_temps.clear();
+}
+
+void FactExtractorVisitor::emitBlockEntry(const Stmt *trigger, Sym point) {
+    auto handle_decl = [&](const clang::Decl *decl) {
+        const auto *vd = clang::dyn_cast<VarDecl>(decl);
+        if (vd == nullptr || clang::isa<clang::ParmVarDecl>(vd)) {
+            return;
+        }
+        if (!isAutomaticStorage(vd)) {
+            return;
+        }
+        const Sym place = placeForVar(vd);
+        facts.event_bind.push_back({point, place, constValue("uninitialized")});
+    };
+    auto handle_stmt = [&](const Stmt *stmt) {
+        if (const auto *ds = clang::dyn_cast_or_null<clang::DeclStmt>(stmt)) {
+            for (const clang::Decl *decl : ds->decls()) {
+                handle_decl(decl);
+            }
+        }
+    };
+    if (const auto *compound = clang::dyn_cast_or_null<clang::CompoundStmt>(
+            normalizeScope(trigger))) {
+        for (const Stmt *stmt : compound->body()) {
+            handle_stmt(stmt);
+        }
+    } else if (const auto *loop = clang::dyn_cast_or_null<clang::ForStmt>(
+                   normalizeScope(trigger))) {
+        handle_stmt(loop->getInit());
+    } else if (const auto *branch = clang::dyn_cast_or_null<clang::IfStmt>(
+                   normalizeScope(trigger))) {
+        handle_stmt(branch->getInit());
+    } else if (const auto *selection =
+                   clang::dyn_cast_or_null<clang::SwitchStmt>(
+                       normalizeScope(trigger))) {
+        handle_stmt(selection->getInit());
+    }
+}
+
+void FactExtractorVisitor::emitScopeEnd(const Stmt *trigger, Sym point) {
+    auto handle_decl = [&](const clang::Decl *decl) {
+        const auto *vd = clang::dyn_cast<VarDecl>(decl);
+        if (vd == nullptr || clang::isa<clang::ParmVarDecl>(vd)) {
+            return;
+        }
+        if (!isAutomaticStorage(vd)) {
+            return;
+        }
+        facts.lifetime_end.push_back({placeForVar(vd), point});
+    };
+    auto handle_stmt = [&](const Stmt *stmt) {
+        if (const auto *ds = clang::dyn_cast_or_null<clang::DeclStmt>(stmt)) {
+            for (const clang::Decl *decl : ds->decls()) {
+                handle_decl(decl);
+            }
+        }
+    };
+    if (const auto *compound = clang::dyn_cast_or_null<clang::CompoundStmt>(
+            normalizeScope(trigger))) {
+        for (const Stmt *stmt : compound->body()) {
+            handle_stmt(stmt);
+        }
+    } else if (const auto *loop = clang::dyn_cast_or_null<clang::ForStmt>(
+                   normalizeScope(trigger))) {
+        handle_stmt(loop->getInit());
+    } else if (const auto *branch = clang::dyn_cast_or_null<clang::IfStmt>(
+                   normalizeScope(trigger))) {
+        handle_stmt(branch->getInit());
+    } else if (const auto *selection =
+                   clang::dyn_cast_or_null<clang::SwitchStmt>(
+                       normalizeScope(trigger))) {
+        handle_stmt(selection->getInit());
+    }
+    const Sym scope = scopeSym(trigger);
+    if (const auto found = scope_literals.find(scope);
+        found != scope_literals.end()) {
+        for (const Sym literal : found->second) {
+            facts.lifetime_end.push_back({literal, point});
+        }
     }
 }
 
 void FactExtractorVisitor::extractFunction(const FunctionDecl *fd, Sym fn) {
     current_fn = fd->getNameAsString();
     current_fn_sym = fn;
+    buildParentMap(fd->getBody());
 
-    const Sym entry = control.point("entry:" + current_fn);
-    const Sym exit = control.point("exit:" + current_fn);
-    fn_exit = exit;
-
-    recordPointLoc(entry, fd);
-    recordPointLoc(exit, fd);
-    // control.begin_fn(current_fn, entry, exit);
-
-    facts.fn_defined.push_back({fn});
+    const Sym entry = mintPoint("fn-entry", fd->getBody(), false);
+    const Sym exit = mintPoint("fn-exit", fd->getBody(), false);
+    current_exit = exit;
     facts.fn_entry.push_back({fn, entry});
     facts.fn_exit.push_back({fn, exit});
 
-    if (fd->isNoReturn()) {
-        facts.fn_noreturn.push_back({fn});
-    }
-
-    // Gather the param annotations
     for (unsigned i = 0; i < fd->getNumParams(); ++i) {
-        const clang::ParmVarDecl *param = fd->getParamDecl(i);
-        const Sym place = placeForVar(param);
+        const Sym place = placeForVar(fd->getParamDecl(i));
         facts.param_entry.push_back({place, fn, entry});
-        facts.param_idx.push_back({place, argIndex(i)});
-
-        if (param->isKNRPromoted()) {
-            facts.knr_promoted.push_back({place, fn});
-        }
-
-        const auto type = param->getType();
-        if (arrayElementContainsPointer(type)) {
-            declKind(place, "array containing pointers",
-                     param->getNameAsString());
-        }
-        if (type->isRecordType() && typeContainsPointer(type)) {
-            declKind(place, "struct containing pointer",
-                     param->getNameAsString());
-        }
-        if (type->isPointerType() && !hasRole(param)) {
-            const Sym pt =
-                control.point("ptr-missing-role:" + param->getNameAsString());
-            recordPointLoc(pt, param);
-            facts.ptr_missing_role.push_back(
-                {pt, interner.intern(param->getNameAsString())});
-        }
+        facts.lifetime_end.push_back({place, exit});
+        emitVlaSizeEvents(fd->getParamDecl(i)->getType(), entry);
     }
 
-    current_point = entry;
-    emitCfgEdges(fd, entry, exit);
-
-    // TODO: stmts
-    decodeStmt(fd->getBody());
+    emitCfg(fd, entry, exit);
+    pending_temps.clear();
+    current_fn.clear();
+    current_fn_sym = -1;
+    current_exit = -1;
+    cfg_stmts = nullptr;
 }
 
-void FactExtractorVisitor::emitCfgEdges(const FunctionDecl *fd, Sym entry,
-                                        Sym exit) {
-    clang::CFG::BuildOptions opts;
-    opts.AddLifetime = true;
-    opts.AddScopes = true;
+void FactExtractorVisitor::emitCfg(const FunctionDecl *fd, Sym entry,
+                                   Sym exit) {
+    clang::CFG::BuildOptions options;
+    options.AddLifetime = true;
+    options.AddScopes = true;
+    options.AddLoopExit = true;
 
     std::unique_ptr<clang::CFG> cfg =
-        clang::CFG::buildCFG(fd, fd->getBody(), &context, opts);
+        clang::CFG::buildCFG(fd, fd->getBody(), &context, options);
     if (!cfg) {
-        const auto cfgname = fd->getNameAsString();
-        Sym pt = control.point(
-            std::format("couldn't build function cfg {}", cfgname));
-        recordPointLoc(pt, fd);
-        facts.err_internal.push_back({pt, interner.intern(cfgname)});
+        fail(exit, "cfg build failed");
         return;
     }
 
+    std::unordered_set<const Stmt *> statements;
+    for (const clang::CFGBlock *block : *cfg) {
+        for (const clang::CFGElement &element : *block) {
+            if (const auto stmt = element.getAs<clang::CFGStmt>()) {
+                statements.insert(stmt->getStmt());
+            }
+        }
+        if (const Stmt *terminator = block->getTerminatorStmt()) {
+            statements.insert(terminator);
+        }
+    }
+    cfg_stmts = &statements;
+
     std::unordered_map<const clang::CFGBlock *, Sym> head;
     std::unordered_map<const clang::CFGBlock *, Sym> tail;
-
     head[&cfg->getEntry()] = entry;
     tail[&cfg->getEntry()] = entry;
     head[&cfg->getExit()] = exit;
@@ -295,457 +1542,1726 @@ void FactExtractorVisitor::emitCfgEdges(const FunctionDecl *fd, Sym entry,
         if (block == &cfg->getEntry() || block == &cfg->getExit()) {
             continue;
         }
-
         Sym first = -1;
         Sym last = -1;
-
-        if (block->getLabel() != nullptr) {
-            first = mintPoint(block->getLabel());
-            last = first;
-        }
-
-        for (clang::CFGBlock::const_iterator it = block->begin();
-             it != block->end(); it++) {
-            const clang::CFGElement element = *it;
-            if (const std::optional<clang::CFGStmt> stmt =
-                    element.getAs<clang::CFGStmt>()) {
-                const Sym pt = mintPoint(stmt->getStmt());
-
-                if (const auto *ds =
-                        dyn_cast<clang::DeclStmt>(stmt->getStmt())) {
-                    for (const clang::Decl *d : ds->decls()) {
-                        const auto *var_decl = dyn_cast<VarDecl>(d);
-                        if (!var_decl)
-                            continue;
-                        const Sym place = placeForVar(var_decl);
-                        if (var_decl->hasInit())
-                            facts.var_init.push_back({place});
-                    }
-                }
-                if (first < 0)
-                    first = pt;
-                if (last >= 0)
-                    facts.cfg_edge.push_back({last, pt});
-
-                last = pt;
-            } else if (const std::optional<clang::CFGLifetimeEnds> lifetime =
-                           element.getAs<clang::CFGLifetimeEnds>()) {
-                const VarDecl *var_decl = lifetime->getVarDecl();
-                if (var_decl == nullptr) {
-                    continue;
-                }
-                const Sym pt = control.point("lifetime-end:" +
-                                             var_decl->getNameAsString());
-                if (first < 0) {
-                    first = pt;
-                }
-                if (last >= 0) {
-                    facts.cfg_edge.push_back({last, pt});
-                }
-
-                last = pt;
-                facts.lifetime_end.push_back({placeForVar(var_decl), pt});
+        auto append = [&](Sym point) {
+            if (first < 0) {
+                first = point;
+            } else if (last >= 0) {
+                facts.cfg_edge.push_back({last, point});
             }
+            last = point;
+        };
+
+        if (const Stmt *label = block->getLabel()) {
+            append(mintPoint("label", label, false));
         }
 
-        if (const Stmt *terminator = block->getTerminatorStmt()) {
-            const Sym pt = mintPoint(terminator);
-            if (first < 0)
-                first = pt;
-            if (last >= 0)
-                facts.cfg_edge.push_back({last, pt});
+        for (const clang::CFGElement &element : *block) {
+            if (const auto stmt = element.getAs<clang::CFGStmt>()) {
+                const Points points = mintPoints(stmt->getStmt());
+                append(points.start);
+                last = points.mid;
+                decodeStmt(stmt->getStmt(), points);
+                continue;
+            }
+            if (const auto lifetime = element.getAs<clang::CFGLifetimeEnds>()) {
+                const Stmt *trigger = lifetime->getTriggerStmt();
+                const Sym point = mintPoint("lifetime-end", trigger, false);
+                append(point);
+                if (const VarDecl *vd = lifetime->getVarDecl()) {
+                    facts.lifetime_end.push_back({placeForVar(vd), point});
+                } else if (const auto *literal = clang::dyn_cast_or_null<
+                               clang::CompoundLiteralExpr>(trigger)) {
+                    facts.lifetime_end.push_back(
+                        {compoundPlace(literal), point});
+                } else {
+                    fail(point, "unidentified lifetime end");
+                }
+                continue;
+            }
+            if (const auto begin = element.getAs<clang::CFGScopeBegin>()) {
+                const Stmt *trigger = begin->getTriggerStmt();
+                const Sym point = mintPoint("scope-begin", trigger, false);
+                append(point);
+                facts.scope_begin.push_back({point, scopeSym(trigger)});
+                emitBlockEntry(trigger, point);
+                continue;
+            }
+            if (const auto end = element.getAs<clang::CFGScopeEnd>()) {
+                const Stmt *trigger = end->getTriggerStmt();
+                const Sym point = mintPoint("scope-end", trigger, false);
+                append(point);
+                facts.scope_end.push_back({point, scopeSym(trigger)});
+                emitScopeEnd(trigger, point);
+                continue;
+            }
+            if (const auto loop = element.getAs<clang::CFGLoopExit>()) {
+                const Stmt *trigger = loop->getLoopStmt();
+                const Sym point = mintPoint("loop-exit", trigger, false);
+                append(point);
+                facts.loop_exit.push_back({point, scopeSym(trigger)});
+                continue;
+            }
+            const Sym point = mintPoint("cfg-element", nullptr, false);
+            append(point);
+            fail(point, "unsupported cfg element");
+        }
 
-            last = pt;
+        const Stmt *terminator = block->getTerminatorStmt();
+        if (terminator != nullptr &&
+            statements.find(terminator) == statements.end()) {
+            const Points points = mintPoints(terminator);
+            append(points.start);
+            last = points.mid;
+            decodeStmt(terminator, points);
         }
 
         if (first < 0) {
-            first = control.point("block");
+            first = mintPoint("block", nullptr, false);
             last = first;
         }
-
         head[block] = first;
         tail[block] = last;
     }
 
     for (const clang::CFGBlock *block : *cfg) {
-        for (const auto *succ_it = block->succ_begin();
-             succ_it != block->succ_end(); succ_it++) {
-            if (*succ_it != nullptr) {
-                facts.cfg_edge.push_back({tail[block], head[*succ_it]});
+        for (auto succ = block->succ_begin(); succ != block->succ_end();
+             ++succ) {
+            if (*succ != nullptr) {
+                facts.cfg_edge.push_back({tail[block], head[*succ]});
             }
         }
     }
-
-    std::unordered_map<const Stmt *, const clang::CFGBlock *> hdr_block;
-    for (const clang::CFGBlock *block : *cfg) {
-        if (const Stmt *terminator = block->getTerminatorStmt()) {
-            // hasta la vista, baby
-            hdr_block[terminator] = block;
-        }
-    }
-
-    for (const clang::CFGBlock *block : *cfg) {
-        const Stmt *loop = block->getLoopTarget();
-        if (loop == nullptr) {
-            continue;
-        }
-
-        const auto hdr = hdr_block.find(loop);
-        if (hdr == hdr_block.end()) {
-            continue;
-        }
-
-        facts.loop_back_edge.push_back({head[hdr->second], tail[block]});
-    }
 }
 
-void FactExtractorVisitor::decodeStmt(const Stmt *stmt) {
+void FactExtractorVisitor::decodeStmt(const Stmt *stmt, const Points &points) {
     if (stmt == nullptr) {
         return;
     }
-
-    if (stmt->getStmtClass() == Stmt::CompoundStmtClass) {
-        const auto *compound_stmt = clang::cast<clang::CompoundStmt>(stmt);
-        for (const Stmt *child : compound_stmt->body()) {
-            decodeStmt(child);
-        }
+    if (isSuppressedChild(stmt)) {
         return;
     }
-
-    const Sym entry = stmtPoint(stmt);
-    current_point = entry;
-
-    switch (stmt->getStmtClass()) {
-    case Stmt::IfStmtClass:
-    case Stmt::WhileStmtClass:
-    case Stmt::ForStmtClass:
-    case Stmt::SwitchStmtClass:
-    case Stmt::ReturnStmtClass:
-    case Stmt::DeclStmtClass:
-    case Stmt::CallExprClass:
-    case Stmt::BinaryOperatorClass:
-    case Stmt::UnaryOperatorClass:
-    case Stmt::CStyleCastExprClass:
-    case Stmt::CompoundAssignOperatorClass:
-    case Stmt::NullStmtClass:
-    default: {
-        const auto reason =
-            std::format("unrecognized construct {}", stmt->getStmtClassName());
-        Sym pt = control.point(reason);
-        recordSourceRangeLoc(pt, stmt->getSourceRange());
-        facts.err_internal.push_back({pt, interner.intern(reason)});
-        break;
+    const bool first = decoded_stmts.insert(stmt).second;
+    if (first) {
+        if (const auto *decl_stmt = clang::dyn_cast<clang::DeclStmt>(stmt)) {
+            Sym previous = points.start;
+            for (const clang::Decl *decl : decl_stmt->decls()) {
+                if (const auto *vd = clang::dyn_cast<VarDecl>(decl)) {
+                    const Points declared = declaratorPoints(vd);
+                    facts.cfg_edge.push_back({previous, declared.start});
+                    previous = declared.mid;
+                    decodeDeclarator(vd, declared);
+                    emitFullExprEnd(declared.mid);
+                } else if (const auto *rd = clang::dyn_cast<RecordDecl>(decl)) {
+                    typeSym(context.getRecordType(rd));
+                } else if (const auto *td =
+                               clang::dyn_cast<TypedefDecl>(decl)) {
+                    VisitTypedefDecl(const_cast<TypedefDecl *>(td));
+                }
+            }
+            facts.cfg_edge.push_back({previous, points.mid});
+        } else if (const auto *ret = clang::dyn_cast<clang::ReturnStmt>(stmt)) {
+            if (const clang::Expr *value = ret->getRetValue()) {
+                const Sym result = valueOfExpr(value);
+                facts.event_return.push_back(
+                    {current_fn_sym, points.mid, result});
+                const Sym place = placeOfExpr(value);
+                if (place >= 0) {
+                    facts.event_return_place.push_back(
+                        {current_fn_sym, points.mid, place});
+                }
+            }
+        } else if (const auto *expr = clang::dyn_cast<clang::Expr>(stmt)) {
+            valueOfExpr(expr);
+        } else if (clang::isa<clang::CompoundStmt>(stmt) ||
+                   clang::isa<clang::IfStmt>(stmt) ||
+                   clang::isa<clang::WhileStmt>(stmt) ||
+                   clang::isa<clang::DoStmt>(stmt) ||
+                   clang::isa<clang::ForStmt>(stmt) ||
+                   clang::isa<clang::SwitchStmt>(stmt) ||
+                   clang::isa<clang::BreakStmt>(stmt) ||
+                   clang::isa<clang::ContinueStmt>(stmt) ||
+                   clang::isa<clang::GotoStmt>(stmt) ||
+                   clang::isa<clang::NullStmt>(stmt) ||
+                   clang::isa<clang::CaseStmt>(stmt) ||
+                   clang::isa<clang::DefaultStmt>(stmt) ||
+                   clang::isa<clang::LabelStmt>(stmt) ||
+                   clang::isa<clang::AttributedStmt>(stmt)) {
+        } else {
+            fail(points.mid, std::string("unsupported statement ") +
+                                 stmt->getStmtClassName());
+        }
     }
+    if (isFullExprRoot(stmt)) {
+        emitFullExprEnd(points.mid);
     }
 }
 
-Sym FactExtractorVisitor::placeForVar(const VarDecl *var_decl) {
-    auto found = var_places.find(var_decl);
-    if (found != var_places.end()) {
+void FactExtractorVisitor::decodeDeclarator(const VarDecl *vd, Points points) {
+    const Sym place = placeForVar(vd);
+    if (!isAutomaticStorage(vd)) {
+        return;
+    }
+    if (typeIsVla(vd->getType())) {
+        emitVlaSizeEvents(vd->getType(), points.start);
+    }
+    if (!vd->hasInit()) {
+        facts.event_bind.push_back(
+            {points.mid, place, constValue("uninitialized")});
+        return;
+    }
+    emitInitializer(place, vd->getType(), vd->getInit(), points.mid, false);
+}
+
+Sym FactExtractorVisitor::pointerPlace(Sym base, clang::QualType pointee) {
+    if (base < 0) {
+        return -1;
+    }
+    const std::string key = "deref:" + std::to_string(base);
+    if (const auto found = child_places.find(key);
+        found != child_places.end()) {
+        if (!pointee.isNull()) {
+            place_types[found->second] = pointee;
+            facts.place_type.push_back({found->second, typeSym(pointee)});
+        }
         return found->second;
     }
-
-    Sym place;
-    if (const clang::ParmVarDecl *param =
-            clang::dyn_cast<clang::ParmVarDecl>(var_decl)) {
-        const auto *owner = dyn_cast<FunctionDecl>(param->getDeclContext());
-        const std::string fn =
-            owner != nullptr ? owner->getNameAsString() : current_fn;
-        place = interner.intern("param:" + fn + "#" +
-                                std::to_string(param->getFunctionScopeIndex()));
-        interner.set_display(place, var_decl->getNameAsString());
-    } else if (const auto *var = dyn_cast<VarDecl>(var_decl);
-               var != nullptr && var->isFileVarDecl()) {
-        place = interner.intern(var_decl->getNameAsString());
-    } else {
-        place = interner.freshen(var_decl->getNameAsString());
+    const Sym child =
+        interner.freshen("place:deref:" + std::to_string(++place_seq));
+    child_places[key] = child;
+    facts.place_deref.push_back({child, base});
+    if (pointee.isNull()) {
+        const auto found = place_types.find(base);
+        if (found != place_types.end() && found->second->isPointerType()) {
+            pointee = found->second->getPointeeType();
+        }
     }
-
-    var_places[var_decl] = place;
-    if (emitted_decl_facts.insert(place).second) {
-        emitDeclFacts(var_decl, place, var_decl->getType());
+    if (!pointee.isNull()) {
+        place_types[child] = pointee;
+        facts.place_type.push_back({child, typeSym(pointee)});
     }
+    return child;
+}
 
+Sym FactExtractorVisitor::fieldPlace(Sym base, const clang::FieldDecl *fd) {
+    if (base < 0 || fd == nullptr) {
+        return -1;
+    }
+    const Sym field = fieldSym(fd);
+    const std::string key =
+        "field:" + std::to_string(base) + ":" + std::to_string(field);
+    if (const auto found = child_places.find(key);
+        found != child_places.end()) {
+        return found->second;
+    }
+    const Sym child =
+        interner.freshen("place:field:" + std::to_string(++place_seq));
+    child_places[key] = child;
+    facts.place_field.push_back({child, base, field});
+    place_types[child] = fd->getType();
+    facts.place_type.push_back({child, typeSym(fd->getType())});
+    facts.place_name.push_back(
+        {child, interner.intern(std::string(interner.lookup(field)))});
+    return child;
+}
+
+Sym FactExtractorVisitor::indirectFieldPlace(
+    Sym base, const clang::IndirectFieldDecl *fd) {
+    Sym current = base;
+    for (const clang::NamedDecl *member : fd->chain()) {
+        const auto *field = clang::dyn_cast<clang::FieldDecl>(member);
+        if (field == nullptr) {
+            return -1;
+        }
+        current = fieldPlace(current, field);
+        if (current < 0) {
+            return -1;
+        }
+    }
+    return current;
+}
+
+Sym FactExtractorVisitor::indexPlace(Sym base, std::string_view index,
+                                     clang::QualType element_type) {
+    if (base < 0) {
+        return -1;
+    }
+    const std::string key =
+        "index:" + std::to_string(base) + ":" + std::string(index);
+    if (const auto found = child_places.find(key);
+        found != child_places.end()) {
+        if (!element_type.isNull()) {
+            place_types[found->second] = element_type;
+            facts.place_type.push_back({found->second, typeSym(element_type)});
+        }
+        return found->second;
+    }
+    const Sym child =
+        interner.freshen("place:index:" + std::to_string(++place_seq));
+    child_places[key] = child;
+    facts.place_index.push_back(
+        {child, base, interner.intern(std::string(index))});
+    place_types[child] = element_type;
+    facts.place_type.push_back({child, typeSym(element_type)});
+    return child;
+}
+
+Sym FactExtractorVisitor::stringPlace(const clang::StringLiteral *lit) {
+    if (const auto found = string_places.find(lit);
+        found != string_places.end()) {
+        return found->second;
+    }
+    const Sym place =
+        interner.freshen("literal:string:" + std::to_string(++place_seq));
+    string_places[lit] = place;
+    facts.place_storage.push_back({place, interner.intern("literal")});
+    facts.place_type.push_back({place, typeSym(lit->getType())});
+    place_types[place] = lit->getType();
     return place;
 }
 
-Sym FactExtractorVisitor::mintPoint(const Stmt *stmt) {
-    const Sym pt = control.point(tag(stmt));
-    stmt_pt[stmt] = pt;
-    recordSourceRangeLoc(pt, stmt->getSourceRange());
-    return pt;
-}
-
-void FactExtractorVisitor::recordSourceRangeLoc(
-    Sym point, const clang::SourceRange range) {
-    if (range.isInvalid())
-        return;
-    const clang::PresumedLoc begin =
-        context.getSourceManager().getPresumedLoc(range.getBegin());
-    const clang::PresumedLoc end =
-        context.getSourceManager().getPresumedLoc(range.getEnd());
-    if (begin.isValid() && end.isValid()) {
-        point_loc[point] = {begin.getFilename(), begin.getLine(),
-                            begin.getColumn(), end.getLine(), end.getColumn()};
+Sym FactExtractorVisitor::compoundPlace(const clang::CompoundLiteralExpr *lit) {
+    if (const auto found = compound_places.find(lit);
+        found != compound_places.end()) {
+        return found->second;
     }
-}
-
-void FactExtractorVisitor::recordPointLoc(Sym point, const clang::Decl *decl) {
-    const auto range = decl->getSourceRange();
-    recordSourceRangeLoc(point, range);
-}
-
-void FactExtractorVisitor::declKind(Sym place, std::string_view kind,
-                                    std::string_view name) {
-    facts.decl_kind.push_back(
-        {place, interner.intern(kind), interner.intern(name)});
-}
-
-bool FactExtractorVisitor::isUnionType(clang::QualType qt) {
-    const clang::QualType t = qt.getCanonicalType();
-    if (const clang::RecordType *rt = t->getAs<clang::RecordType>()) {
-        return rt->getDecl()->isUnion();
+    const Sym place =
+        interner.freshen("literal:compound:" + std::to_string(++place_seq));
+    compound_places[lit] = place;
+    facts.place_storage.push_back({place, interner.intern("literal")});
+    facts.place_type.push_back({place, typeSym(lit->getType())});
+    place_types[place] = lit->getType();
+    const Points points = mintPoints(lit);
+    emitTypeEntity(place, lit->getType(), points.start, "", false);
+    emitInitializer(place, lit->getType(), lit->getInitializer(), points.start,
+                    lit->isFileScope());
+    if (!lit->isFileScope()) {
+        scope_literals[scopeSym(normalizeScope(lit))].push_back(place);
     }
-    return false;
+    return place;
 }
 
-std::string FactExtractorVisitor::getAnnotation(const clang::Decl *decl) {
-    for (const clang::Attr *attr : decl->attrs()) {
-        if (const auto *annotated_attr =
-                clang::dyn_cast<clang::AnnotateAttr>(attr)) {
-            return annotated_attr->getAnnotation().str();
-        }
-    }
-    return "";
-}
-
-bool FactExtractorVisitor::isPointerType(clang::QualType qt) const {
-    return !qt.isNull() && qt.getCanonicalType()->isPointerType();
+Sym FactExtractorVisitor::temporaryPlace(clang::QualType type,
+                                         const clang::Expr *expr) {
+    const Sym place =
+        interner.freshen("temporary:" + std::to_string(++place_seq));
+    facts.place_storage.push_back({place, interner.intern("temporary")});
+    facts.place_type.push_back({place, typeSym(type)});
+    place_types[place] = type;
+    recordLoc(place, expr->getSourceRange());
+    pending_temps.push_back(place);
+    return place;
 }
 
 bool FactExtractorVisitor::typeContainsPointer(clang::QualType qt) const {
-    const clang::Type *type = qt.getCanonicalType().getTypePtrOrNull();
-    if (type == nullptr) {
-        return false;
-    }
-    if (type->isPointerType()) {
-        return true;
-    }
-    if (const auto *array = dyn_cast<clang::ArrayType>(type)) {
-        return typeContainsPointer(array->getElementType());
-    }
-    if (const auto *record = type->getAs<clang::RecordType>()) {
-        const auto *def = record->getDecl()->getDefinition();
-        if (!def) {
+    std::unordered_set<const clang::Type *> seen;
+    std::function<bool(clang::QualType)> visit =
+        [&](clang::QualType current) -> bool {
+        if (current.isNull()) {
             return false;
         }
-
-        for (const clang::FieldDecl *field : record->getDecl()->fields()) {
-            if (typeContainsPointer(field->getType())) {
-                return true;
-            }
+        const clang::QualType canonical = current.getCanonicalType();
+        const clang::Type *type = canonical.getTypePtr();
+        if (type == nullptr || !seen.insert(type).second) {
+            return false;
         }
-    }
-    return false;
-}
-
-bool FactExtractorVisitor::arrayElementContainsPointer(
-    clang::QualType qt) const {
-    const clang::Type *type = qt.getCanonicalType().getTypePtrOrNull();
-    if (type == nullptr) {
+        if (canonical->isPointerType() || canonical->isBlockPointerType() ||
+            canonical->isMemberPointerType() ||
+            canonical->isObjCObjectPointerType()) {
+            return true;
+        }
+        if (const auto *array =
+                clang::dyn_cast<clang::ArrayType>(canonical.getTypePtr())) {
+            return visit(array->getElementType());
+        }
+        if (const auto *record = canonical->getAs<clang::RecordType>()) {
+            const clang::RecordDecl *definition =
+                record->getDecl()->getDefinition();
+            if (definition == nullptr) {
+                return false;
+            }
+            for (const clang::FieldDecl *field : definition->fields()) {
+                if (visit(field->getType())) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        if (const auto *atomic = canonical->getAs<clang::AtomicType>()) {
+            return visit(atomic->getValueType());
+        }
+        if (const auto *complex = canonical->getAs<clang::ComplexType>()) {
+            return visit(complex->getElementType());
+        }
         return false;
-    }
-    if (const auto *array = dyn_cast<clang::ArrayType>(type)) {
-        return typeContainsPointer(array->getElementType());
-    }
-    return false;
+    };
+    return visit(qt);
 }
 
-void FactExtractorVisitor::emitDeclFacts(const clang::Decl *decl, Sym place,
-                                         clang::QualType qt) {
-    const Sym type = typeSym(qt);
-
-    facts.place_type.push_back({place, type});
-
-    if (const auto *var = dyn_cast<VarDecl>(decl)) {
-        const bool tls = var->getTLSKind() != VarDecl::TLS_None;
-        const bool atomic =
-            qt->isAtomicType() ||
-            (qt->isPointerType() && qt->getPointeeType()->isAtomicType());
-        if (tls || atomic) {
-            const std::string name = var->getNameAsString();
-            const Sym decl_point = control.point("decl:" + name);
-            recordPointLoc(decl_point, decl);
-            if (tls) {
-                declKind(decl_point, "tls", name);
-            }
-            if (atomic) {
-                declKind(decl_point, "atomic", name);
-            }
+bool FactExtractorVisitor::typeContainsArrayMember(clang::QualType qt) const {
+    std::unordered_set<const clang::Type *> seen;
+    std::function<bool(clang::QualType)> visit =
+        [&](clang::QualType current) -> bool {
+        if (current.isNull()) {
+            return false;
         }
-    }
-
-    if (isPointerType(qt)) {
-        facts.pointer_decl.push_back({place});
-
-        if (!hasRole(decl)) {
-            const auto *named_decl = dyn_cast<clang::NamedDecl>(decl);
-            const std::string name =
-                named_decl ? named_decl->getNameAsString() : "";
-            const Sym pt = control.point("ptr-missing-role:" + name);
-            recordPointLoc(pt, decl);
-            facts.ptr_missing_role.push_back({pt, interner.intern(name)});
+        const clang::QualType canonical = current.getCanonicalType();
+        const clang::Type *type = canonical.getTypePtr();
+        if (type == nullptr || !seen.insert(type).second) {
+            return false;
         }
-    }
-
-    for (const clang::Attr *attr : decl->attrs()) {
-        const auto *annotated = dyn_cast<clang::AnnotateAttr>(attr);
-        if (annotated == nullptr)
-            continue;
-
-        const std::string tag = annotated->getAnnotation().str();
-        if (tag == "bc_owner") {
-            facts.role.push_back({place, interner.intern("owner")});
-        } else if (tag == "bc_borrow") {
-            facts.role.push_back({place, interner.intern("borrow")});
-        } else if (tag == "bc_mut_borrow") {
-            facts.role.push_back({place, interner.intern("mut_borrow")});
-        } else if (tag == "bc_init") {
-            facts.assume_init.push_back({place});
-        }
-    }
-}
-
-bool FactExtractorVisitor::hasRole(const clang::Decl *decl) const {
-    for (const clang::Attr *attr : decl->attrs()) {
-        const auto *annotated = dyn_cast<clang::AnnotateAttr>(attr);
-        if (annotated == nullptr) {
-            continue;
-        }
-        const clang::StringRef tag = annotated->getAnnotation();
-        if (tag == "bc_owner" || tag == "bc_borrow" || tag == "bc_mut_borrow") {
+        if (const auto *array =
+                clang::dyn_cast<clang::ArrayType>(canonical.getTypePtr())) {
+            (void)array;
             return true;
         }
-    }
-    return false;
+        if (const auto *record = canonical->getAs<clang::RecordType>()) {
+            const clang::RecordDecl *definition =
+                record->getDecl()->getDefinition();
+            if (definition == nullptr) {
+                return false;
+            }
+            for (const clang::FieldDecl *field : definition->fields()) {
+                if (visit(field->getType())) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
+    return visit(qt);
 }
 
-bool FactExtractorVisitor::hasLifetimeBound(const FunctionDecl *fd) const {
-    if (fd->hasAttr<clang::LifetimeBoundAttr>()) {
-        return true;
-    }
-    for (const clang::Attr *attr : fd->attrs()) {
-        const auto *annotated = dyn_cast<clang::AnnotateAttr>(attr);
-        if (annotated != nullptr &&
-            (annotated->getAnnotation() == "bc_lifetime_bound")) {
-            return true;
-        }
-    }
-    return false;
+bool FactExtractorVisitor::typeIsVla(clang::QualType qt) const {
+    return !qt.isNull() && qt->isVariablyModifiedType();
 }
 
-Sym FactExtractorVisitor::typeSym(clang::QualType qt) {
-    const clang::QualType canonical = qt.getCanonicalType();
-    const std::string canonical_name = canonical.getAsString();
-    if (const auto found = type_cache.find(canonical_name);
-        found != type_cache.end()) {
-        return found->second;
+void FactExtractorVisitor::emitVlaSizeEvents(clang::QualType type, Sym point) {
+    if (type.isNull()) {
+        return;
     }
-
-    const Sym type = interner.intern("type:" + canonical_name);
-    type_cache[canonical_name] = type;
-
-    if (canonical->isPointerType()) {
-        declKind(type, "pointer", canonical_name);
+    if (const auto *decayed = type->getAs<clang::DecayedType>()) {
+        emitVlaSizeEvents(decayed->getPointeeType(), point);
+        return;
     }
-    if (const auto *record = canonical->getAs<clang::RecordType>()) {
-        if (record->getDecl()->isUnion()) {
-            facts.union_decl.push_back({type, interner.intern(canonical_name)});
-        } else {
-            facts.struct_decl.push_back(
-                {type, interner.intern(canonical_name)});
+    const clang::QualType canonical = type.getCanonicalType();
+    if (const auto *array =
+            clang::dyn_cast<clang::VariableArrayType>(canonical.getTypePtr())) {
+        if (const clang::Expr *size = array->getSizeExpr()) {
+            valueOfExpr(size);
+            if (cfg_stmts == nullptr ||
+                cfg_stmts->find(size) == cfg_stmts->end()) {
+                facts.cfg_edge.push_back({point, mintPoints(size).start});
+            }
         }
+        emitVlaSizeEvents(array->getElementType(), point);
+        return;
+    }
+    if (const auto *pointer = canonical->getAs<clang::PointerType>()) {
+        emitVlaSizeEvents(pointer->getPointeeType(), point);
+    }
+}
+
+void FactExtractorVisitor::emitInitializer(Sym place, clang::QualType type,
+                                           const clang::Expr *init, Sym point,
+                                           bool is_static) {
+    if (init == nullptr || place < 0) {
+        return;
+    }
+    place_types[place] = type;
+    const clang::QualType canonical = type.getCanonicalType();
+
+    const auto *list = clang::dyn_cast<clang::InitListExpr>(init);
+    if (list == nullptr) {
+        list =
+            clang::dyn_cast<clang::InitListExpr>(init->IgnoreParenImpCasts());
+    }
+    if (list != nullptr) {
+        if (const clang::InitListExpr *semantic = list->getSemanticForm()) {
+            list = semantic;
+        }
+        if (const clang::InitListExpr *syntactic = list->getSyntacticForm();
+            syntactic != nullptr && syntactic != list &&
+            syntactic->getNumInits() > list->getNumInits()) {
+            fail(point, "overridden initializer");
+        }
+        if (list->getNumInits() == 0) {
+            emitZeroInitializer(place, type, point);
+            return;
+        }
+        const Sym list_value = freshValue("init");
+        facts.sequencing.push_back(
+            {list_value, interner.intern("indeterminate")});
+        auto handle_element = [&](Sym child, clang::QualType child_type,
+                                  const clang::Expr *element, unsigned index) {
+            if (child < 0) {
+                return;
+            }
+            if (element == nullptr || clang::isa<clang::ImplicitValueInitExpr>(
+                                          element->IgnoreParenImpCasts())) {
+                emitZeroInitializer(child, child_type, point);
+                return;
+            }
+            const Sym element_value = valueOfExpr(element);
+            facts.operand.push_back(
+                {list_value, element_value, argIndexSym(interner, index)});
+            linkChild(element, point);
+            emitInitializer(child, child_type, element, point, is_static);
+        };
+        if (const auto *record = canonical->getAs<clang::RecordType>()) {
+            const clang::RecordDecl *definition =
+                record->getDecl()->getDefinition();
+            if (definition == nullptr) {
+                emitZeroInitializer(place, type, point);
+                return;
+            }
+            if (definition->isUnion()) {
+                if (definition->field_begin() != definition->field_end() &&
+                    list->getNumInits() > 0) {
+                    const clang::FieldDecl *field = *definition->field_begin();
+                    handle_element(fieldPlace(place, field), field->getType(),
+                                   list->getInit(0), 0);
+                }
+                return;
+            }
+            unsigned index = 0;
+            for (const clang::FieldDecl *field : definition->fields()) {
+                const Sym child = fieldPlace(place, field);
+                if (index < list->getNumInits()) {
+                    handle_element(child, field->getType(),
+                                   list->getInit(index), index);
+                } else {
+                    emitZeroInitializer(child, field->getType(), point);
+                }
+                ++index;
+            }
+            return;
+        }
+        if (const auto *array =
+                clang::dyn_cast<clang::ArrayType>(canonical.getTypePtr())) {
+            const clang::QualType element_type = array->getElementType();
+            for (unsigned i = 0; i < list->getNumInits(); ++i) {
+                const Sym child =
+                    indexPlace(place, std::to_string(i), element_type);
+                handle_element(child, element_type, list->getInit(i), i);
+            }
+            return;
+        }
+        if (const auto *atomic = canonical->getAs<clang::AtomicType>()) {
+            if (list->getNumInits() > 0) {
+                emitInitializer(place, atomic->getValueType(), list->getInit(0),
+                                point, is_static);
+            }
+            return;
+        }
+        if (list->getNumInits() > 0) {
+            emitInitializer(place, type, list->getInit(0), point, is_static);
+        }
+        return;
+    }
+
+    const clang::Expr *value_expr = init->IgnoreParenImpCasts();
+    if (const auto *literal = clang::dyn_cast<clang::StringLiteral>(value_expr);
+        literal != nullptr && canonical->isArrayType()) {
+        const Sym value = freshValue("string");
+        facts.value_literal.push_back(
+            {value, interner.intern(literal->getBytes().str())});
+        emitBind(point, place, value);
+        return;
+    }
+    if ((canonical->isRecordType() || canonical->isArrayType()) &&
+        value_expr->isLValue()) {
+        const Sym source = placeOfExpr(value_expr);
+        if (source >= 0) {
+            const Sym value = freshValue("copy");
+            facts.event_load.push_back({point, source, value});
+            emitBind(point, place, value);
+            return;
+        }
+    }
+    emitBind(point, place, valueOfExpr(init));
+}
+
+void FactExtractorVisitor::emitZeroInitializer(Sym place, clang::QualType type,
+                                               Sym point) {
+    if (place < 0 || type.isNull()) {
+        return;
+    }
+    place_types[place] = type;
+    const clang::QualType canonical = type.getCanonicalType();
+    if (canonical->isPointerType() || canonical->isNullPtrType()) {
+        emitBind(point, place, constValue("null"));
+        return;
     }
     if (const auto *array =
-            dyn_cast<clang::ArrayType>(canonical.getTypePtr())) {
-        if (typeContainsPointer(array->getElementType())) {
-            declKind(type, "array containing pointers", canonical_name);
+            clang::dyn_cast<clang::ArrayType>(canonical.getTypePtr())) {
+        if (!typeContainsPointer(array->getElementType())) {
+            return;
+        }
+        const Sym bucket = indexPlace(place, "*", array->getElementType());
+        emitZeroInitializer(bucket, array->getElementType(), point);
+        return;
+    }
+    if (const auto *record = canonical->getAs<clang::RecordType>()) {
+        const clang::RecordDecl *definition =
+            record->getDecl()->getDefinition();
+        if (definition == nullptr) {
+            return;
+        }
+        if (definition->isUnion()) {
+            if (definition->field_begin() == definition->field_end()) {
+                return;
+            }
+            const clang::FieldDecl *field = *definition->field_begin();
+            emitZeroInitializer(fieldPlace(place, field), field->getType(),
+                                point);
+            return;
+        }
+        for (const clang::FieldDecl *field : definition->fields()) {
+            if (typeContainsPointer(field->getType())) {
+                emitZeroInitializer(fieldPlace(place, field), field->getType(),
+                                    point);
+            }
+        }
+        return;
+    }
+    if (const auto *atomic = canonical->getAs<clang::AtomicType>()) {
+        emitZeroInitializer(place, atomic->getValueType(), point);
+        return;
+    }
+    if (const auto *complex = canonical->getAs<clang::ComplexType>()) {
+        emitZeroInitializer(place, complex->getElementType(), point);
+    }
+}
+
+Sym FactExtractorVisitor::placeOfExpr(const clang::Expr *expr) {
+    if (expr == nullptr) {
+        return -1;
+    }
+    const clang::Expr *e = expr->IgnoreParenImpCasts();
+    if (const auto *ref = clang::dyn_cast<clang::DeclRefExpr>(e)) {
+        if (const auto *vd = clang::dyn_cast<VarDecl>(ref->getDecl())) {
+            return placeForVar(vd);
+        }
+        return -1;
+    }
+    if (const auto *member = clang::dyn_cast<clang::MemberExpr>(e)) {
+        Sym base = placeOfExpr(member->getBase());
+        if (base < 0) {
+            return -1;
+        }
+        if (member->isArrow()) {
+            base = pointerPlace(base,
+                                member->getBase()->getType()->getPointeeType());
+        }
+        if (const auto *indirect = clang::dyn_cast<clang::IndirectFieldDecl>(
+                member->getMemberDecl())) {
+            return indirectFieldPlace(base, indirect);
+        }
+        if (const auto *field =
+                clang::dyn_cast<clang::FieldDecl>(member->getMemberDecl())) {
+            return fieldPlace(base, field);
+        }
+        return -1;
+    }
+    if (const auto *subscript = clang::dyn_cast<clang::ArraySubscriptExpr>(e)) {
+        Sym base = placeOfExpr(subscript->getBase());
+        if (base < 0) {
+            return -1;
+        }
+        const clang::Expr *index = subscript->getIdx()->IgnoreParenImpCasts();
+        std::string index_name = "*";
+        if (const auto *literal =
+                clang::dyn_cast<clang::IntegerLiteral>(index)) {
+            index_name = apIntToString(literal->getValue());
+        } else if (const auto *character =
+                       clang::dyn_cast<clang::CharacterLiteral>(index)) {
+            index_name = std::to_string(character->getValue());
+        } else if (const auto *constant =
+                       clang::dyn_cast<clang::ConstantExpr>(index)) {
+            if (const auto *literal = clang::dyn_cast<clang::IntegerLiteral>(
+                    constant->getSubExpr())) {
+                index_name = apIntToString(literal->getValue());
+            }
+        }
+        return indexPlace(base, index_name, subscript->getType());
+    }
+    if (const auto *unary = clang::dyn_cast<clang::UnaryOperator>(e)) {
+        if (unary->getOpcode() == clang::UO_AddrOf) {
+            return placeOfExpr(unary->getSubExpr());
+        }
+        if (unary->getOpcode() == clang::UO_Deref) {
+            const clang::Expr *operand =
+                unary->getSubExpr()->IgnoreParenImpCasts();
+            if (const auto *binary =
+                    clang::dyn_cast<clang::BinaryOperator>(operand);
+                binary != nullptr &&
+                (binary->getOpcode() == clang::BO_Add ||
+                 binary->getOpcode() == clang::BO_Sub) &&
+                binary->getType()->isPointerType()) {
+                return placeOfExpr(binary);
+            }
+            return pointerPlace(placeOfExpr(operand), unary->getType());
         }
     }
-    if (typeContainsPointer(canonical)) {
-        declKind(type, "struct containing pointer", canonical_name);
+    if (const auto *binary = clang::dyn_cast<clang::BinaryOperator>(e)) {
+        if ((binary->getOpcode() == clang::BO_Add ||
+             binary->getOpcode() == clang::BO_Sub) &&
+            binary->getType()->isPointerType()) {
+            const clang::Expr *base_expr =
+                binary->getLHS()->getType()->isPointerType() ? binary->getLHS()
+                                                             : binary->getRHS();
+            const clang::Expr *index_expr = base_expr == binary->getLHS()
+                                                ? binary->getRHS()
+                                                : binary->getLHS();
+            const Sym base = placeOfExpr(base_expr);
+            if (base < 0) {
+                return -1;
+            }
+            std::string index_name = "*";
+            if (const auto *literal = clang::dyn_cast<clang::IntegerLiteral>(
+                    index_expr->IgnoreParenImpCasts())) {
+                index_name = apIntToString(literal->getValue());
+            }
+            return indexPlace(base, index_name,
+                              binary->getType()->getPointeeType());
+        }
     }
-    return type;
-}
-
-Sym FactExtractorVisitor::argIndex(size_t index) {
-    return interner.intern("arg:" + std::to_string(index));
-}
-
-bool FactExtractorVisitor::isAddressOf(const clang::Expr *expr) const {
-    const clang::Expr *e = expr->IgnoreParenImpCasts();
-    if (const clang::UnaryOperator *uo =
-            clang::dyn_cast<clang::UnaryOperator>(e)) {
-        return uo->getOpcode() == clang::UO_AddrOf;
+    if (const auto *literal = clang::dyn_cast<clang::CompoundLiteralExpr>(e)) {
+        return compoundPlace(literal);
     }
-
-    return false;
+    if (const auto *string = clang::dyn_cast<clang::StringLiteral>(e)) {
+        return stringPlace(string);
+    }
+    if (const auto *selection =
+            clang::dyn_cast<clang::GenericSelectionExpr>(e)) {
+        return placeOfExpr(selection->getResultExpr());
+    }
+    if (const auto *constant = clang::dyn_cast<clang::ConstantExpr>(e)) {
+        return placeOfExpr(constant->getSubExpr());
+    }
+    if (const auto *opaque = clang::dyn_cast<clang::OpaqueValueExpr>(e)) {
+        if (opaque->getSourceExpr() != nullptr) {
+            return placeOfExpr(opaque->getSourceExpr());
+        }
+    }
+    if (const auto *designated =
+            clang::dyn_cast<clang::DesignatedInitExpr>(e)) {
+        return placeOfExpr(designated->getInit());
+    }
+    if (const auto *cast = clang::dyn_cast<clang::CastExpr>(e)) {
+        if (cast->getType()->isPointerType()) {
+            return placeOfExpr(cast->getSubExpr());
+        }
+    }
+    return -1;
 }
 
-Sym FactExtractorVisitor::stmtPoint(const Stmt *stmt) const {
-    if (const auto found = stmt_pt.find(stmt); found != stmt_pt.end()) {
+Sym FactExtractorVisitor::constValue(std::string_view kind) {
+    const std::string key(kind);
+    if (const auto found = const_values.find(key);
+        found != const_values.end()) {
         return found->second;
     }
-    return current_point >= 0 ? current_point : fn_exit;
+    const Sym value = freshValue(kind);
+    const_values[key] = value;
+    facts.value_const.push_back({value, interner.intern(key)});
+    return value;
 }
 
-const char *FactExtractorVisitor::tag(const Stmt *stmt) {
-    switch (stmt->getStmtClass()) {
-    case Stmt::IfStmtClass:
-        return "if";
-    case Stmt::WhileStmtClass:
-        return "while";
-    case Stmt::ForStmtClass:
-        return "for";
-    case Stmt::SwitchStmtClass:
-        return "switch";
-    case Stmt::ReturnStmtClass:
-        return "return";
-    case Stmt::DeclStmtClass:
-        return "decl";
-    case Stmt::CallExprClass:
-        return "call";
-    case Stmt::BinaryOperatorClass:
-        return "assign";
-    case Stmt::CaseStmtClass:
-        return "case";
-    case Stmt::DefaultStmtClass:
-        return "default";
-    case Stmt::NullStmtClass:
-        return "null";
-    default:
-        return "stmt";
+Sym FactExtractorVisitor::freshValue(std::string_view kind) {
+    return interner.freshen("value:" + std::string(kind) + ":" +
+                            std::to_string(++value_seq));
+}
+
+Sym FactExtractorVisitor::unknownValue(Sym point) {
+    const Sym value = freshValue("unknown");
+    facts.value_unknown.push_back({value, point});
+    return value;
+}
+
+void FactExtractorVisitor::emitValueType(Sym value, clang::QualType type) {
+    if (value < 0 || type.isNull()) {
+        return;
+    }
+    facts.value_type.push_back({value, typeSym(type)});
+}
+
+void FactExtractorVisitor::emitBind(Sym point, Sym place, Sym value) {
+    facts.event_bind.push_back({point, place, value});
+}
+
+void FactExtractorVisitor::emitStore(Sym point, Sym place, Sym value) {
+    facts.event_store.push_back({point, place, value});
+}
+
+void FactExtractorVisitor::emitLoad(Sym point, Sym place, Sym value) {
+    facts.event_load.push_back({point, place, value});
+}
+
+void FactExtractorVisitor::emitArith(Sym value, Sym lhs, Sym rhs,
+                                     std::string_view op) {
+    facts.value_arith.push_back({value, lhs, rhs});
+    facts.arith_op.push_back({value, interner.intern(std::string(op))});
+}
+
+void FactExtractorVisitor::emitOperand(Sym parent, Sym parent_start,
+                                       const clang::Expr *child,
+                                       unsigned index) {
+    if (child == nullptr) {
+        return;
+    }
+    const Sym child_value = valueOfExpr(child);
+    if (parent != child_value) {
+        facts.operand.push_back(
+            {parent, child_value, argIndexSym(interner, index)});
+    }
+    linkChild(child, parent_start);
+}
+
+void FactExtractorVisitor::linkChild(const clang::Expr *child,
+                                     Sym parent_start) {
+    if (child == nullptr) {
+        return;
+    }
+    if (cfg_stmts != nullptr && cfg_stmts->find(child) != cfg_stmts->end()) {
+        return;
+    }
+    const Points points = mintPoints(child);
+    facts.cfg_edge.push_back({points.mid, parent_start});
+}
+
+void FactExtractorVisitor::fail(Sym point, std::string_view reason) {
+    if (point < 0) {
+        point =
+            interner.freshen("point:extract:" + std::to_string(++point_seq));
+        facts.point.push_back({point});
+        facts.point_phase.push_back({point, interner.intern("mid")});
+    }
+    facts.extract_failure.push_back(
+        {point, interner.intern(std::string(reason))});
+}
+
+void FactExtractorVisitor::fail(const Stmt *stmt, std::string_view reason) {
+    fail(stmt == nullptr ? -1 : mintPoints(stmt).mid, reason);
+}
+
+namespace {
+
+std::string sourceText(clang::ASTContext &context, const clang::Expr *expr) {
+    return clang::Lexer::getSourceText(
+               clang::CharSourceRange::getTokenRange(expr->getSourceRange()),
+               context.getSourceManager(), context.getLangOpts())
+        .str();
+}
+
+}
+
+Sym FactExtractorVisitor::emitCast(Sym source, const clang::CastExpr *cast) {
+    const Sym value = freshValue("cast");
+    facts.value_cast.push_back({value, source,
+                                interner.intern(cast->getCastKindName()),
+                                typeSym(cast->getType())});
+    emitTypeEntity(value, cast->getType(), mintPoints(cast).start, "", false);
+    return value;
+}
+
+Sym FactExtractorVisitor::valueOfExpr(const clang::Expr *expr) {
+    if (expr == nullptr) {
+        return unknownValue(-1);
+    }
+    if (const auto found = expr_values.find(expr); found != expr_values.end()) {
+        return found->second;
+    }
+    const Points points = mintPoints(expr);
+    const Sym value = decodeExpr(expr, points);
+    expr_values[expr] = value;
+    return value;
+}
+
+Sym FactExtractorVisitor::decodeExpr(const clang::Expr *expr,
+                                     const Points &points) {
+    if (expr == nullptr) {
+        return unknownValue(points.mid);
+    }
+    const clang::Expr *e = expr->IgnoreParens();
+    Sym value = -1;
+
+    if (const auto *paren = clang::dyn_cast<clang::ParenExpr>(e)) {
+        value = valueOfExpr(paren->getSubExpr());
+    } else if (const auto *constant = clang::dyn_cast<clang::ConstantExpr>(e)) {
+        value = valueOfExpr(constant->getSubExpr());
+    } else if (const auto *reference = clang::dyn_cast<clang::DeclRefExpr>(e)) {
+        const clang::ValueDecl *decl = reference->getDecl();
+        if (const auto *vd = clang::dyn_cast<VarDecl>(decl)) {
+            const Sym place = placeForVar(vd);
+            value = freshValue("read");
+            emitLoad(points.start, place, value);
+        } else if (const auto *fd = clang::dyn_cast<FunctionDecl>(decl)) {
+            value = freshValue("function");
+            facts.value_addr.push_back({value, functionSym(fd), points.start});
+        } else if (const auto *constant_decl =
+                       clang::dyn_cast<clang::EnumConstantDecl>(decl)) {
+            value = constValue("enum");
+            facts.value_literal.push_back(
+                {value, interner.intern(constant_decl->getNameAsString())});
+        } else {
+            value = unknownValue(points.mid);
+        }
+    } else if (const auto *member = clang::dyn_cast<clang::MemberExpr>(e)) {
+        const Sym place = placeOfExpr(member);
+        value = place >= 0 ? freshValue("read") : unknownValue(points.mid);
+        if (place >= 0) {
+            emitLoad(points.start, place, value);
+        }
+        if (member->isArrow()) {
+            emitOperand(value, points.start, member->getBase(), 0);
+        } else {
+            linkChild(member->getBase(), points.start);
+        }
+    } else if (const auto *subscript =
+                   clang::dyn_cast<clang::ArraySubscriptExpr>(e)) {
+        const Sym place = placeOfExpr(subscript);
+        value = place >= 0 ? freshValue("read") : unknownValue(points.mid);
+        if (place >= 0) {
+            emitLoad(points.start, place, value);
+        }
+        emitOperand(value, points.start, subscript->getBase(), 0);
+        emitOperand(value, points.start, subscript->getIdx(), 1);
+        facts.sequencing.push_back({value, interner.intern("unsequenced")});
+    } else if (const auto *unary = clang::dyn_cast<clang::UnaryOperator>(e)) {
+        const clang::UnaryOperatorKind opcode = unary->getOpcode();
+        if (opcode == clang::UO_AddrOf) {
+            const clang::Expr *operand =
+                unary->getSubExpr()->IgnoreParenImpCasts();
+            if (const auto *deref =
+                    clang::dyn_cast<clang::UnaryOperator>(operand);
+                deref != nullptr && deref->getOpcode() == clang::UO_Deref) {
+                value = valueOfExpr(deref->getSubExpr());
+            } else if (const auto *reference =
+                           clang::dyn_cast<clang::DeclRefExpr>(operand);
+                       reference != nullptr &&
+                       clang::isa<FunctionDecl>(reference->getDecl())) {
+                value = freshValue("function");
+                facts.value_addr.push_back(
+                    {value,
+                     functionSym(
+                         clang::cast<FunctionDecl>(reference->getDecl())),
+                     points.start});
+            } else {
+                const Sym place = placeOfExpr(operand);
+                if (place >= 0) {
+                    value = freshValue("address");
+                    facts.value_addr.push_back({value, place, points.start});
+                } else {
+                    value = unknownValue(points.mid);
+                }
+                linkChild(operand, points.start);
+            }
+        } else if (opcode == clang::UO_Deref) {
+            const Sym place = placeOfExpr(unary);
+            value = place >= 0 ? freshValue("read") : unknownValue(points.mid);
+            if (place >= 0) {
+                emitLoad(points.start, place, value);
+            }
+            emitOperand(value, points.start, unary->getSubExpr(), 0);
+        } else if (unary->isIncrementDecrementOp()) {
+            const Sym place = placeOfExpr(unary->getSubExpr());
+            const Sym old = valueOfExpr(unary->getSubExpr());
+            value = freshValue("incdec");
+            if (place >= 0) {
+                emitStore(points.mid, place, value);
+            }
+            if (unary->getSubExpr()->getType()->isPointerType()) {
+                emitArith(value, old, constValue("integer"),
+                          clang::UnaryOperator::getOpcodeStr(opcode).str());
+            } else {
+                facts.value_const.push_back(
+                    {value, interner.intern("integer")});
+            }
+            emitOperand(value, points.start, unary->getSubExpr(), 0);
+            facts.sequencing.push_back({value, interner.intern("sequenced")});
+            if (unary->isPostfix()) {
+                const Sym post = value;
+                value = old;
+                (void)post;
+            }
+        } else {
+            const Sym operand = valueOfExpr(unary->getSubExpr());
+            value = freshValue("unary");
+            emitArith(value, operand, constValue("integer"),
+                      clang::UnaryOperator::getOpcodeStr(opcode).str());
+            emitOperand(value, points.start, unary->getSubExpr(), 0);
+            facts.sequencing.push_back({value, interner.intern("sequenced")});
+        }
+    } else if (const auto *binary = clang::dyn_cast<clang::BinaryOperator>(e)) {
+        const clang::BinaryOperatorKind opcode = binary->getOpcode();
+        if (binary->isAssignmentOp()) {
+            const clang::Expr *lhs = binary->getLHS();
+            const Sym place = placeOfExpr(lhs);
+            if (opcode == clang::BO_Assign) {
+                const Sym rhs = valueOfExpr(binary->getRHS());
+                value = rhs;
+                if (place >= 0) {
+                    emitStore(points.mid, place, rhs);
+                }
+                linkChild(lhs, points.start);
+                emitOperand(value, points.start, binary->getRHS(), 1);
+            } else {
+                const Sym old = valueOfExpr(lhs);
+                const Sym rhs = valueOfExpr(binary->getRHS());
+                value = freshValue("compound");
+                facts.value_const.push_back(
+                    {value, interner.intern("integer")});
+                emitArith(value, old, rhs, binary->getOpcodeStr().str());
+                if (place >= 0) {
+                    emitStore(points.mid, place, value);
+                }
+                emitOperand(value, points.start, lhs, 0);
+                emitOperand(value, points.start, binary->getRHS(), 1);
+            }
+            facts.sequencing.push_back({value, interner.intern("sequenced")});
+        } else if (opcode == clang::BO_Comma) {
+            valueOfExpr(binary->getLHS());
+            value = valueOfExpr(binary->getRHS());
+            emitOperand(value, points.start, binary->getLHS(), 0);
+            emitOperand(value, points.start, binary->getRHS(), 1);
+            facts.sequencing.push_back({value, interner.intern("sequenced")});
+        } else {
+            const Sym lhs = valueOfExpr(binary->getLHS());
+            const Sym rhs = valueOfExpr(binary->getRHS());
+            value = freshValue("binary");
+            if (opcode == clang::BO_LAnd || opcode == clang::BO_LOr) {
+                facts.value_const.push_back(
+                    {value, interner.intern("integer")});
+                facts.sequencing.push_back(
+                    {value, interner.intern("short_circuit")});
+            } else {
+                emitArith(value, lhs, rhs, binary->getOpcodeStr().str());
+                facts.sequencing.push_back(
+                    {value, interner.intern("unsequenced")});
+            }
+            emitOperand(value, points.start, binary->getLHS(), 0);
+            emitOperand(value, points.start, binary->getRHS(), 1);
+        }
+    } else if (const auto *call = clang::dyn_cast<clang::CallExpr>(e)) {
+        const Sym invocation = freshValue("call");
+        const FunctionDecl *direct = call->getDirectCallee();
+        if (direct != nullptr) {
+            const std::string name = direct->getNameAsString();
+            if (deniedBuiltin(name)) {
+                fail(points.mid, "unsupported builtin " + name);
+            }
+            if (name == "__builtin_unreachable" || name == "__builtin_trap") {
+                facts.fn_allowed_builtin.push_back({functionSym(direct)});
+                facts.call_noreturn.push_back({invocation});
+            }
+            facts.fn_call.push_back(
+                {invocation, functionSym(direct), points.start});
+        } else {
+            facts.indirect_call.push_back({invocation, points.start});
+            valueOfExpr(call->getCallee());
+        }
+        facts.sequencing.push_back(
+            {invocation, interner.intern("unsequenced")});
+        for (unsigned i = 0; i < call->getNumArgs(); ++i) {
+            const clang::Expr *arg = call->getArg(i);
+            const Sym arg_value = valueOfExpr(arg);
+            const Sym index = argIndexSym(interner, i);
+            facts.call_arg.push_back({invocation, index, arg_value});
+            facts.operand.push_back({invocation, arg_value, index});
+            const clang::Expr *stripped = arg->IgnoreParenImpCasts();
+            Sym arg_place = placeOfExpr(arg);
+            if (const auto *address =
+                    clang::dyn_cast<clang::UnaryOperator>(stripped);
+                address != nullptr &&
+                address->getOpcode() == clang::UO_AddrOf) {
+                arg_place = placeOfExpr(address->getSubExpr());
+                if (arg_place >= 0) {
+                    facts.call_store_place.push_back(
+                        {invocation, index, arg_place});
+                }
+            }
+            if (arg_place >= 0) {
+                facts.call_arg_place.push_back({invocation, index, arg_place});
+            }
+            linkChild(arg, points.start);
+        }
+        value = freshValue("call-result");
+        facts.value_call.push_back({value, invocation});
+    } else if (const auto *cast = clang::dyn_cast<clang::CastExpr>(e)) {
+        const clang::Expr *sub = cast->getSubExpr();
+        switch (cast->getCastKind()) {
+        case clang::CK_ArrayToPointerDecay: {
+            const Sym place = placeOfExpr(sub);
+            value = freshValue("decay");
+            if (place >= 0) {
+                facts.value_decay.push_back({value, place, points.start});
+            }
+            linkChild(sub, points.start);
+            break;
+        }
+        case clang::CK_FunctionToPointerDecay: {
+            const Sym place = placeOfExpr(sub);
+            value = freshValue("function");
+            if (place >= 0) {
+                facts.value_addr.push_back({value, place, points.start});
+            }
+            break;
+        }
+        case clang::CK_NullToPointer:
+            value = constValue("null");
+            break;
+        case clang::CK_NoOp:
+            value = valueOfExpr(sub);
+            break;
+        case clang::CK_LValueToRValue:
+            if (cast->getType()->isRecordType() ||
+                cast->getType()->isArrayType()) {
+                const Sym place = placeOfExpr(sub);
+                value = place >= 0 ? freshValue("copy") : valueOfExpr(sub);
+                if (place >= 0) {
+                    emitLoad(points.start, place, value);
+                }
+            } else {
+                value = valueOfExpr(sub);
+            }
+            break;
+        case clang::CK_ToVoid:
+            valueOfExpr(sub);
+            value = freshValue("void");
+            break;
+        default: {
+            const Sym source = valueOfExpr(sub);
+            value = emitCast(source, cast);
+            break;
+        }
+        }
+    } else if (const auto *conditional =
+                   clang::dyn_cast<clang::ConditionalOperator>(e)) {
+        const Sym cond = valueOfExpr(conditional->getCond());
+        const Sym yes = valueOfExpr(conditional->getTrueExpr());
+        const Sym no = valueOfExpr(conditional->getFalseExpr());
+        value = freshValue("select");
+        facts.value_select.push_back({value, cond, yes, no});
+        facts.sequencing.push_back({value, interner.intern("short_circuit")});
+        emitOperand(value, points.start, conditional->getCond(), 0);
+        emitOperand(value, points.start, conditional->getTrueExpr(), 1);
+        emitOperand(value, points.start, conditional->getFalseExpr(), 2);
+    } else if (const auto *conditional =
+                   clang::dyn_cast<clang::BinaryConditionalOperator>(e)) {
+        const Sym cond = valueOfExpr(conditional->getCond());
+        const Sym common = valueOfExpr(conditional->getCommon());
+        const Sym no = valueOfExpr(conditional->getFalseExpr());
+        value = freshValue("select");
+        facts.value_select.push_back({value, cond, common, no});
+        facts.sequencing.push_back({value, interner.intern("short_circuit")});
+    } else if (const auto *selection =
+                   clang::dyn_cast<clang::GenericSelectionExpr>(e)) {
+        value = valueOfExpr(selection->getResultExpr());
+    } else if (const auto *trait =
+                   clang::dyn_cast<clang::UnaryExprOrTypeTraitExpr>(e)) {
+        if (trait->getKind() == clang::UETT_SizeOf) {
+            if (trait->isArgumentType()) {
+                const clang::QualType type = trait->getArgumentType();
+                if (typeIsVla(type)) {
+                    emitVlaSizeEvents(type, points.start);
+                }
+                value = freshValue("sizeof");
+                facts.value_sizeof.push_back({value, typeSym(type)});
+            } else {
+                const clang::Expr *argument = trait->getArgumentExpr();
+                if (argument != nullptr && typeIsVla(argument->getType())) {
+                    valueOfExpr(argument);
+                }
+                value = freshValue("sizeof");
+                facts.value_sizeof.push_back(
+                    {value,
+                     typeSym(argument == nullptr ? trait->getType()
+                                                 : argument->getType())});
+            }
+        } else {
+            value = freshValue("alignof");
+            facts.value_const.push_back({value, interner.intern("integer")});
+        }
+    } else if (clang::isa<clang::OffsetOfExpr>(e)) {
+        value = freshValue("offsetof");
+        facts.value_const.push_back({value, interner.intern("integer")});
+        facts.value_literal.push_back(
+            {value, interner.intern(sourceText(context, e))});
+    } else if (const auto *list = clang::dyn_cast<clang::InitListExpr>(e)) {
+        value = freshValue("initlist");
+        for (unsigned i = 0; i < list->getNumInits(); ++i) {
+            const clang::Expr *element = list->getInit(i);
+            if (element != nullptr) {
+                valueOfExpr(element);
+            }
+        }
+    } else if (const auto *literal =
+                   clang::dyn_cast<clang::CompoundLiteralExpr>(e)) {
+        const Sym place = compoundPlace(literal);
+        value = freshValue("address");
+        facts.value_addr.push_back({value, place, points.start});
+    } else if (const auto *string = clang::dyn_cast<clang::StringLiteral>(e)) {
+        const Sym place = stringPlace(string);
+        value = freshValue("string");
+        facts.value_addr.push_back({value, place, points.start});
+        facts.value_literal.push_back(
+            {value, interner.intern(string->getBytes().str())});
+    } else if (const auto *predefined =
+                   clang::dyn_cast<clang::PredefinedExpr>(e)) {
+        const clang::StringLiteral *name = predefined->getFunctionName();
+        if (name == nullptr) {
+            value = unknownValue(points.mid);
+        } else {
+            const Sym place = stringPlace(name);
+            value = freshValue("string");
+            facts.value_addr.push_back({value, place, points.start});
+        }
+    } else if (const auto *integer =
+                   clang::dyn_cast<clang::IntegerLiteral>(e)) {
+        value = freshValue("integer");
+        facts.value_const.push_back({value, interner.intern("integer")});
+        facts.value_literal.push_back(
+            {value, interner.intern(apIntToString(integer->getValue()))});
+    } else if (const auto *character =
+                   clang::dyn_cast<clang::CharacterLiteral>(e)) {
+        value = freshValue("character");
+        facts.value_const.push_back({value, interner.intern("integer")});
+        facts.value_literal.push_back(
+            {value, interner.intern(std::to_string(character->getValue()))});
+    } else if (clang::isa<clang::FloatingLiteral>(e)) {
+        value = freshValue("floating");
+        facts.value_const.push_back({value, interner.intern("floating")});
+        facts.value_literal.push_back(
+            {value, interner.intern(sourceText(context, e))});
+    } else if (clang::isa<clang::GNUNullExpr>(e) ||
+               clang::isa<clang::CXXNullPtrLiteralExpr>(e)) {
+        value = constValue("null");
+    } else if (clang::isa<clang::ImplicitValueInitExpr>(e)) {
+        value = constValue("zero");
+    } else if (const auto *choose = clang::dyn_cast<clang::ChooseExpr>(e)) {
+        value = valueOfExpr(choose->getChosenSubExpr());
+    } else if (const auto *opaque =
+                   clang::dyn_cast<clang::OpaqueValueExpr>(e)) {
+        value = opaque->getSourceExpr() != nullptr
+                    ? valueOfExpr(opaque->getSourceExpr())
+                    : unknownValue(points.mid);
+    } else if (const auto *designated =
+                   clang::dyn_cast<clang::DesignatedInitExpr>(e)) {
+        value = valueOfExpr(designated->getInit());
+    } else if (clang::isa<clang::VAArgExpr>(e) ||
+               clang::isa<clang::StmtExpr>(e) ||
+               clang::isa<clang::AddrLabelExpr>(e) ||
+               clang::isa<clang::AtomicExpr>(e)) {
+        fail(points.mid,
+             std::string("unsupported expression ") + e->getStmtClassName());
+        value = unknownValue(points.mid);
+    } else {
+        fail(points.mid,
+             std::string("unsupported expression ") + e->getStmtClassName());
+        value = unknownValue(points.mid);
+    }
+
+    if (value < 0) {
+        value = unknownValue(points.mid);
+    }
+    emitValueType(value, expr->getType());
+    if (expr->getType()->isRecordType() && !expr->isLValue() &&
+        typeContainsArrayMember(expr->getType())) {
+        const Sym temporary = temporaryPlace(expr->getType(), expr);
+        facts.value_temp.push_back({value, temporary});
+    }
+    return value;
+}
+
+void FactExtractorVisitor::collectAnnotations(const clang::Decl *decl,
+                                              Sym entity,
+                                              const FunctionDecl *fn,
+                                              Sym point) {
+    if (!annotated_decls.insert(decl).second) {
+        return;
+    }
+    const bool system = provenance(decl) == "system";
+    for (const clang::Attr *attr : decl->attrs()) {
+        if (const auto *annotation =
+                clang::dyn_cast<clang::AnnotateAttr>(attr)) {
+            const std::string text = annotation->getAnnotation().str();
+            if (!text.starts_with("bc_")) {
+                if (!system) {
+                    fail(point, "unknown annotation " + text);
+                }
+                continue;
+            }
+            facts.entity_annotation.push_back({entity, interner.intern(text)});
+            if (text == "bc_init") {
+                if (clang::isa<VarDecl>(decl)) {
+                    facts.assume_init.push_back({entity});
+                } else if (!system) {
+                    fail(point, "ASSUME_INIT on a non-object");
+                }
+            } else if (text == "bc_destroy" ||
+                       text.starts_with("bc_globals(")) {
+                if (fn == nullptr || !clang::isa<FunctionDecl>(decl)) {
+                    if (!system) {
+                        fail(point,
+                             "function annotation on a non-function " + text);
+                    }
+                } else {
+                    pending.push_back({decl, entity, fn, point, text});
+                }
+            } else if (text.starts_with("bc_lifetime_bound(")) {
+                if (fn == nullptr || !clang::isa<clang::ParmVarDecl>(decl)) {
+                    if (!system) {
+                        fail(point,
+                             "lifetime bound on a non-parameter " + text);
+                    }
+                } else {
+                    pending.push_back({decl, entity, fn, point, text});
+                }
+            } else if (roleFromTag(text) == nullptr) {
+                if (!system) {
+                    fail(point, "unknown annotation " + text);
+                }
+            }
+            continue;
+        }
+        if (clang::isa<clang::AnnotateTypeAttr>(attr)) {
+            continue;
+        }
+        if (!system) {
+            checkAttributes(decl, entity, attr, point);
+        }
+        if (clang::isa<clang::LifetimeBoundAttr>(attr) && fn != nullptr) {
+            pending.push_back(
+                {decl, entity, fn, point, "bc_lifetime_bound(return)"});
+        }
     }
 }
 
-/********************** LLVM setup code **********************/
+void FactExtractorVisitor::checkAttributes(const clang::Decl *decl, Sym entity,
+                                           const clang::Attr *attr, Sym point) {
+    (void)decl;
+    (void)entity;
+    switch (attr->getKind()) {
+    case clang::attr::Annotate:
+    case clang::attr::AnnotateType:
+    case clang::attr::Deprecated:
+    case clang::attr::WarnUnusedResult:
+    case clang::attr::FallThrough:
+    case clang::attr::NoReturn:
+    case clang::attr::CXX11NoReturn:
+    case clang::attr::C11NoReturn:
+    case clang::attr::LifetimeBound:
+    case clang::attr::Unused:
+    case clang::attr::Aligned:
+    case clang::attr::Restrict:
+        return;
+    default:
+        break;
+    }
+    const std::string spelling = llvm::StringRef(attr->getSpelling()).str();
+    if (spelling.find("unsequenced") != std::string::npos ||
+        spelling.find("reproducible") != std::string::npos) {
+        return;
+    }
+    fail(point, "unsupported attribute " + spelling);
+}
+
+void FactExtractorVisitor::parseLifetimeBound(const PendingAnnotation &entry) {
+    std::string inner;
+    if (!parseWrapped(entry.text, "bc_lifetime_bound", inner)) {
+        fail(entry.point, "malformed lifetime bound");
+        return;
+    }
+    const auto *param = clang::dyn_cast<clang::ParmVarDecl>(entry.decl);
+    if (param == nullptr) {
+        fail(entry.point, "lifetime bound on a non-parameter");
+        return;
+    }
+    if (!param->getOriginalType()->isPointerType()) {
+        fail(entry.point, "lifetime bound on a non-pointer parameter");
+        return;
+    }
+    const Sym fn = functionSym(entry.fn);
+    const Sym source = argIndexSym(interner, param->getFunctionScopeIndex());
+    for (const std::string &target : splitTopLevel(inner, ',')) {
+        if (target.empty()) {
+            fail(entry.point, "empty lifetime bound target");
+            continue;
+        }
+        const Sym resolved = resolveTarget(entry, target);
+        if (resolved >= 0) {
+            facts.fn_lifetime_bound.push_back({fn, source, resolved});
+        }
+    }
+}
+
+void FactExtractorVisitor::parseGlobals(const PendingAnnotation &entry) {
+    std::string inner;
+    if (!parseWrapped(entry.text, "bc_globals", inner)) {
+        fail(entry.point, "malformed globals annotation");
+        return;
+    }
+    const Sym fn = functionSym(entry.fn);
+    for (const std::string &item : splitTopLevel(inner, ',')) {
+        std::string kind;
+        std::string path;
+        if (!parseItem(item, kind, path)) {
+            fail(entry.point, "malformed globals item " + item);
+            continue;
+        }
+        if (kind != "reads" && kind != "writes" && kind != "drops" &&
+            kind != "returns") {
+            fail(entry.point, "unknown globals effect " + kind);
+            continue;
+        }
+        const Sym place = resolveGlobalPath(entry, path);
+        if (place >= 0) {
+            facts.fn_global_effect.push_back(
+                {fn, interner.intern(kind), place});
+        }
+    }
+}
+
+Sym FactExtractorVisitor::resolveTarget(const PendingAnnotation &entry,
+                                        std::string_view target) {
+    const std::string name = trim(target);
+    if (name == "return") {
+        return interner.intern("return");
+    }
+    if (name.empty() || name.front() == '@') {
+        fail(entry.point, "unsupported lifetime bound target " + name);
+        return -1;
+    }
+    for (unsigned i = 0; i < entry.fn->getNumParams(); ++i) {
+        if (entry.fn->getParamDecl(i)->getNameAsString() == name) {
+            return argIndexSym(interner, i);
+        }
+    }
+    const Sym fn = functionSym(entry.fn);
+    if (const auto function_names = static_names.find(fn);
+        function_names != static_names.end()) {
+        if (const auto found = function_names->second.find(name);
+            found != function_names->second.end()) {
+            return found->second.place;
+        }
+    }
+    if (const auto found = global_names.find(name);
+        found != global_names.end()) {
+        return found->second.place;
+    }
+    fail(entry.point, "unresolved lifetime bound target " + name);
+    return -1;
+}
+
+namespace {
+
+bool identifierStart(unsigned char c) {
+    return std::isalpha(c) != 0 || c == '_' || c >= 0x80;
+}
+
+bool identifierPart(unsigned char c) {
+    return std::isalnum(c) != 0 || c == '_' || c >= 0x80;
+}
+
+}
+
+const clang::NamedDecl *
+FactExtractorVisitor::findMember(const clang::RecordDecl *record,
+                                 std::string_view name) const {
+    if (record == nullptr) {
+        return nullptr;
+    }
+    clang::IdentifierInfo &identifier =
+        context.Idents.get(llvm::StringRef(name));
+    const clang::DeclarationName decl_name(&identifier);
+    for (const clang::NamedDecl *member : record->lookup(decl_name)) {
+        if (clang::isa<clang::FieldDecl>(member) ||
+            clang::isa<clang::IndirectFieldDecl>(member)) {
+            return member;
+        }
+    }
+    return nullptr;
+}
+
+Sym FactExtractorVisitor::resolveGlobalPath(const PendingAnnotation &entry,
+                                            std::string_view path) {
+    const std::string text = trim(path);
+    std::size_t cursor = 0;
+    while (cursor < text.size() &&
+           identifierPart(static_cast<unsigned char>(text[cursor]))) {
+        ++cursor;
+    }
+    if (cursor == 0) {
+        fail(entry.point, "malformed global path " + text);
+        return -1;
+    }
+    const std::string root = text.substr(0, cursor);
+    GlobalInfo info;
+    bool found = false;
+    const Sym fn = functionSym(entry.fn);
+    if (const auto function_names = static_names.find(fn);
+        function_names != static_names.end()) {
+        if (const auto local = function_names->second.find(root);
+            local != function_names->second.end()) {
+            info = local->second;
+            found = true;
+        }
+    }
+    if (!found) {
+        if (const auto global = global_names.find(root);
+            global != global_names.end()) {
+            info = global->second;
+            found = true;
+        }
+    }
+    if (!found) {
+        fail(entry.point, "unknown global " + root);
+        return -1;
+    }
+    Sym place = info.place;
+    clang::QualType type = info.type;
+    while (cursor < text.size()) {
+        if (text[cursor] == '.') {
+            ++cursor;
+            const std::size_t begin = cursor;
+            while (cursor < text.size() &&
+                   identifierPart(static_cast<unsigned char>(text[cursor]))) {
+                ++cursor;
+            }
+            if (begin == cursor) {
+                fail(entry.point, "missing member in " + text);
+                return -1;
+            }
+            const std::string member = text.substr(begin, cursor - begin);
+            const clang::QualType canonical = type.getCanonicalType();
+            const auto *record = canonical->getAs<clang::RecordType>();
+            if (record == nullptr) {
+                fail(entry.point, "member on a non-record in " + text);
+                return -1;
+            }
+            const clang::NamedDecl *member_decl =
+                findMember(record->getDecl()->getDefinition(), member);
+            if (member_decl == nullptr) {
+                fail(entry.point, "unknown member " + member);
+                return -1;
+            }
+            if (const auto *indirect =
+                    clang::dyn_cast<clang::IndirectFieldDecl>(member_decl)) {
+                place = indirectFieldPlace(place, indirect);
+                type = indirect->getType();
+            } else if (const auto *field =
+                           clang::dyn_cast<clang::FieldDecl>(member_decl)) {
+                place = fieldPlace(place, field);
+                type = field->getType();
+            }
+            if (place < 0) {
+                fail(entry.point, "unknown member " + member);
+                return -1;
+            }
+            continue;
+        }
+        if (text[cursor] == '-' && cursor + 1 < text.size() &&
+            text[cursor + 1] == '>') {
+            cursor += 2;
+            const clang::QualType canonical = type.getCanonicalType();
+            if (!canonical->isPointerType()) {
+                fail(entry.point, "arrow on a non-pointer in " + text);
+                return -1;
+            }
+            type = canonical->getPointeeType();
+            place = pointerPlace(place, canonical->getPointeeType());
+            const std::size_t begin = cursor;
+            while (cursor < text.size() &&
+                   identifierPart(static_cast<unsigned char>(text[cursor]))) {
+                ++cursor;
+            }
+            if (begin == cursor) {
+                fail(entry.point, "missing member in " + text);
+                return -1;
+            }
+            const std::string member = text.substr(begin, cursor - begin);
+            const auto *record =
+                type.getCanonicalType()->getAs<clang::RecordType>();
+            if (record == nullptr) {
+                fail(entry.point, "arrow to a non-record in " + text);
+                return -1;
+            }
+            const clang::NamedDecl *member_decl =
+                findMember(record->getDecl()->getDefinition(), member);
+            if (member_decl == nullptr) {
+                fail(entry.point, "unknown member " + member);
+                return -1;
+            }
+            if (const auto *indirect =
+                    clang::dyn_cast<clang::IndirectFieldDecl>(member_decl)) {
+                place = indirectFieldPlace(place, indirect);
+                type = indirect->getType();
+            } else if (const auto *field =
+                           clang::dyn_cast<clang::FieldDecl>(member_decl)) {
+                place = fieldPlace(place, field);
+                type = field->getType();
+            }
+            if (place < 0) {
+                fail(entry.point, "unknown member " + member);
+                return -1;
+            }
+            continue;
+        }
+        if (text[cursor] == '[') {
+            const std::size_t close = text.find(']', cursor + 1);
+            if (close == std::string::npos) {
+                fail(entry.point, "unterminated index in " + text);
+                return -1;
+            }
+            const std::string index_text =
+                text.substr(cursor + 1, close - cursor - 1);
+            const clang::QualType canonical = type.getCanonicalType();
+            clang::QualType element;
+            if (const auto *array =
+                    clang::dyn_cast<clang::ArrayType>(canonical.getTypePtr())) {
+                element = array->getElementType();
+                if (index_text != "*") {
+                    bool digits = !index_text.empty();
+                    for (const char c : index_text) {
+                        if (std::isdigit(static_cast<unsigned char>(c)) == 0) {
+                            digits = false;
+                        }
+                    }
+                    if (!digits) {
+                        fail(entry.point,
+                             "dynamic index requires [*] in " + text);
+                        return -1;
+                    }
+                    if (const auto *fixed =
+                            clang::dyn_cast<clang::ConstantArrayType>(array)) {
+                        const std::uint64_t value = std::stoull(index_text);
+                        if (value >= fixed->getSize().getZExtValue()) {
+                            fail(entry.point, "index out of bounds in " + text);
+                            return -1;
+                        }
+                    }
+                }
+            } else if (canonical->isPointerType()) {
+                element = canonical->getPointeeType();
+                if (index_text != "*") {
+                    bool digits = !index_text.empty();
+                    for (const char c : index_text) {
+                        if (std::isdigit(static_cast<unsigned char>(c)) == 0) {
+                            digits = false;
+                        }
+                    }
+                    if (!digits) {
+                        fail(entry.point,
+                             "dynamic index requires [*] in " + text);
+                        return -1;
+                    }
+                }
+            } else {
+                fail(entry.point, "index on a non-array in " + text);
+                return -1;
+            }
+            place = indexPlace(place, index_text, element);
+            type = element;
+            cursor = close + 1;
+            continue;
+        }
+        fail(entry.point, "malformed global path " + text);
+        return -1;
+    }
+    return place;
+}
+
+void FactExtractorVisitor::resolvePending() {
+    for (const PendingAnnotation &entry : pending) {
+        if (entry.text == "bc_destroy") {
+            facts.fn_destroy.push_back({functionSym(entry.fn)});
+        } else if (entry.text.starts_with("bc_lifetime_bound(")) {
+            parseLifetimeBound(entry);
+        } else if (entry.text.starts_with("bc_globals(")) {
+            parseGlobals(entry);
+        } else {
+            fail(entry.point, "unresolved annotation " + entry.text);
+        }
+    }
+    pending.clear();
+}
+
+void FactExtractorVisitor::finish() {
+    for (const auto &[canon, pending] : global_pending) {
+        (void)canon;
+        const VarDecl *vd = pending.definition != nullptr ? pending.definition
+                                                          : pending.tentative;
+        if (vd == nullptr || pending.place < 0 || pending.entry < 0) {
+            continue;
+        }
+        if (vd->hasInit()) {
+            emitInitializer(pending.place, vd->getType(), vd->getInit(),
+                            pending.entry, true);
+        } else {
+            emitZeroInitializer(pending.place, vd->getType(), pending.entry);
+        }
+    }
+    std::unordered_set<Sym> unannotated;
+    for (const Sym entity : required_role_entities) {
+        const auto levels = role_levels.find(entity);
+        if (levels == role_levels.end() ||
+            levels->second.find(0) == levels->second.end()) {
+            continue;
+        }
+        const auto roles = explicit_roles.find(entity);
+        if (roles == explicit_roles.end() ||
+            roles->second.find(0) == roles->second.end() ||
+            !roles->second.at(0)) {
+            facts.pointer_level_unannotated.push_back(
+                {entity, interner.intern("level:0")});
+            unannotated.insert(entity);
+        }
+    }
+    for (const Sym fn : seen_functions) {
+        bool needs = false;
+        if (const auto found = function_params.find(fn);
+            found != function_params.end()) {
+            for (const Sym place : found->second) {
+                if (unannotated.find(place) != unannotated.end()) {
+                    needs = true;
+                }
+            }
+        }
+        if (const auto found = function_returns.find(fn);
+            found != function_returns.end()) {
+            if (unannotated.find(found->second) != unannotated.end()) {
+                needs = true;
+            }
+        }
+        if (needs) {
+            facts.fn_needs_contract.push_back({fn});
+        }
+    }
+    resolvePending();
+}
 
 class FactExtractorConsumer final : public clang::ASTConsumer {
     clang::ASTContext *context = nullptr;
     Interner &interner;
     Facts &facts;
     PointSourceMap &point_loc;
+    int tu_id;
 
   public:
     FactExtractorConsumer(Interner &interner, Facts &facts,
-                          PointSourceMap &point_loc)
-        : interner(interner), facts(facts), point_loc(point_loc) {}
+                          PointSourceMap &point_loc, int tu_id)
+        : interner(interner), facts(facts), point_loc(point_loc), tu_id(tu_id) {
+    }
 
     void Initialize(clang::ASTContext &ctx) override { context = &ctx; }
 
     void HandleTranslationUnit(clang::ASTContext &ctx) override {
-        FactExtractorVisitor visitor(ctx, interner, facts, point_loc);
+        FactExtractorVisitor visitor(ctx, interner, facts, point_loc, tu_id);
         visitor.TraverseDecl(ctx.getTranslationUnitDecl());
+        visitor.finish();
     }
 };
 
@@ -753,21 +3269,24 @@ class FactExtractorAction final : public clang::ASTFrontendAction {
     Interner &interner;
     Facts &facts;
     PointSourceMap &point_loc;
+    int tu_id;
 
   public:
     FactExtractorAction(Interner &interner, Facts &facts,
-                        PointSourceMap &point_loc)
-        : interner(interner), facts(facts), point_loc(point_loc) {}
+                        PointSourceMap &point_loc, int tu_id)
+        : interner(interner), facts(facts), point_loc(point_loc), tu_id(tu_id) {
+    }
 
     std::unique_ptr<clang::ASTConsumer>
-    CreateASTConsumer(clang::CompilerInstance &, llvm::StringRef) {
+    CreateASTConsumer(clang::CompilerInstance &, llvm::StringRef) override {
         return std::make_unique<FactExtractorConsumer>(interner, facts,
-                                                       point_loc);
+                                                       point_loc, tu_id);
     }
 };
 
 std::unique_ptr<clang::FrontendAction> FactExtractorFactory::create() {
-    return std::make_unique<FactExtractorAction>(interner, facts, point_loc);
+    return std::make_unique<FactExtractorAction>(interner, facts, point_loc,
+                                                 ++next_tu);
 }
 
-} // namespace bchk
+}
