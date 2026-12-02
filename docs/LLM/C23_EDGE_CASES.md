@@ -2,7 +2,7 @@
 
 This document lists the C constructs and situations that bchk must handle to prove temporal memory safety. Each entry gives the expected handling. bchk supports every C standard, from C89 to C23. The source is the N3220 working draft of ISO/IEC 9899:2024, and clause numbers refer to that draft. C is strongly backward compatible, so most entries apply to every standard. Entries for constructs that differ between standards say so. Some entries cover Clang extensions that Clang accepts in C mode, because bchk sees them in the AST.
 
-The list includes cases that the extractor or the README model already handles. Use it as a checklist when reviewing the model for completeness and as a source for test cases. Each entry can become one test or a small group of tests.
+The list does not mark the entries the extractor already handles. Use it as a checklist when reviewing the model for completeness and as a source for test cases. Each entry can become one test or a small group of tests.
 
 ## How to read an entry
 
@@ -143,7 +143,7 @@ In `b.c`:
 static int *BORROW g;
 ```
 
-Handling: TRACK. Identify every entity with internal linkage, and its parameters, by translation unit and name. Find them by `Linkage::Internal`, because a file-scope `constexpr` object has internal linkage without the `static` keyword. Two internal-linkage entities with the same name are distinct objects.
+Handling: TRACK. Identify every entity with internal linkage by translation unit and name. For a function, identify its parameters the same way. Find them by `Linkage::Internal`, because a file-scope `constexpr` object has internal linkage without the `static` keyword. Two internal-linkage entities with the same name are distinct objects.
 
 ### BC-TOOL-010 Non-static inline definitions
 
@@ -188,7 +188,7 @@ int main(void) {
 }
 ```
 
-Handling: ACCEPT. Apply the role, pointer-field, union, atomic and thread-storage checks only to declarations outside system headers, found with `SourceManager::isInSystemHeader`. `headers/borrowck.h` is checked like user code. Declarations in system headers take their contracts from summaries. The standard streams and other library objects get built-in roles (BC-LIB-018). Bodies of inline functions in system headers are not checked, and a call to one needs a summary like any library call. A user redeclaration of a system function must agree with its summary (BC-DECL-009, BC-TOOL-008).
+Handling: ACCEPT. Apply the role, pointer-field, union, atomic and thread-storage checks only to declarations outside system headers, found with `SourceManager::isInSystemHeader`. `headers/borrowck.h` is checked like user code. Declarations in system headers take their contracts from summaries. The standard streams get built-in roles (BC-LIB-018). Bodies of inline functions in system headers are not checked, and a call to one needs a summary like any library call. A user redeclaration of a system function must agree with its summary (BC-DECL-009, BC-TOOL-008).
 
 ## 2. Declarations and types
 
@@ -222,7 +222,7 @@ int f(OWNER char *a, char OWNER *b, char *OWNER c, char *d OWNER);
 int g(char *OWNER *BORROW pp);
 ```
 
-Handling: Roles are type attributes (`annotate_type`). A role written directly after a `*` applies to that pointer level and, by default, to every level inside it (BC-DECL-031). So `c` is an owning pointer, and `pp` is a borrowed pointer to an owning pointer. ACCEPT that position. REJECT a role on a type that is not a pointer, such as `OWNER char` in `a` and `char OWNER` in `b`. REJECT the position after the declarator name in `d` in every declarator: parameters, objects, fields and return types. That position is a declaration attribute and names no pointer level. The current tests accept all four forms as one meaning and must change.
+Handling: Roles are type attributes (`annotate_type`). A role written directly after a `*` applies to that pointer level and, by default, to every level inside it (BC-DECL-031). So `c` is an owning pointer, and `pp` is a borrowed pointer to an owning pointer. ACCEPT that position. REJECT a role on a type that is not a pointer, such as `OWNER char` in `a` and `char OWNER` in `b`. REJECT the position after the declarator name in `d` in every declarator: parameters, objects, fields and return types. That position is a declaration attribute and names no pointer level.
 
 ### BC-DECL-004 Function pointer objects and parameters
 
@@ -433,7 +433,7 @@ struct s { size_t n; int *OWNER d[]; };
 void f(struct s *MUT_BORROW a, struct s *MUT_BORROW b) { *a = *b; }
 ```
 
-Handling: TRACK the trailing elements as the place `index(d, ANY)` and include them in the drop obligation of the base object. A struct copy does not copy the flexible member, so after a copy the destination's flexible elements are uninit (BC-LIFE-016). REJECT a flexible array of pointers until this exists. Only the standard `[]` form is a flexible member: test with `isIncompleteArrayType`. A trailing `[1]` array is an ordinary array for struct copies and drops. A trailing `[0]` array (a Clang extension) of pointers is rejected.
+Handling: TRACK the trailing elements as one dynamic-index place over `d`, written `Array[...]` as for any dynamic index, and include them in the drop obligation of the base object. A struct copy does not copy the flexible member, so after a copy the destination's flexible elements are uninit (BC-LIFE-016). REJECT a flexible array of pointers until this exists. Only the standard `[]` form is a flexible member: test with `isIncompleteArrayType`. A trailing `[1]` array is an ordinary array for struct copies and drops. A trailing `[0]` array (a Clang extension) of pointers is rejected.
 
 ### BC-DECL-022 Variable length arrays
 
@@ -721,7 +721,7 @@ void b(void) { free(g); }
 void c(void) { b(); b(); }
 ```
 
-Handling: TRACK through the global effects in section 10. `b` must declare `GLOBALS(drops(g))`, and it must leave `g` holding a valid owner or null when it returns (BC-GLOB-013). In the example, `b` frees `g` and leaves it dangling, so it must be rejected. Until section 10 exists, REJECT non-const objects with static storage duration that contain owners or mutable borrows.
+Handling: TRACK through the global effects in section 10. `b` must declare `GLOBALS(drops(g))`, and it must leave `g` holding a valid owner or null when it returns (BC-GLOB-013). In the example, `b` frees `g` and leaves it dangling, so it must be rejected. Until the tool models the global effects in section 10, REJECT non-const objects with static storage duration that contain owners or mutable borrows.
 
 ### BC-LIFE-008 Automatic compound literal
 
@@ -942,7 +942,7 @@ void take(int *OWNER p);
 void f(void) { take(r); }
 ```
 
-Handling: REJECT a value reaching an OWNER destination unless the value has the OWNER role or is null. Owner values are allocation results, OWNER call results and reads of owner places, which move. The destinations are initialization, assignment, call arguments, returns, casts (BC-EXPR-006) and drop arguments. In the example, `a`, `s` and `take(r)` must be rejected. `&*m` has the same value as `m` (BC-LOAN-015), so `b` is a move of `m` and is accepted. The README example `OWNER s* own = &example;` contradicts this rule.
+Handling: REJECT a value reaching an OWNER destination unless the value has the OWNER role or is null. Owner values are allocation results, OWNER call results and reads of owner places, which move. The destinations are initialization, assignment, call arguments, returns, casts (BC-EXPR-006) and drop arguments. In the example, `a`, `s` and `take(r)` must be rejected. `&*m` has the same value as `m` (BC-LOAN-015), so `b` is a move of `m` and is accepted.
 
 ### BC-OWN-002 Free of an object that was not allocated
 
@@ -952,7 +952,7 @@ Clause: 6.2.4p1, 7.24.3.3p2, J.2(184)
 void f(void) { int x = 0; int *OWNER p = &x; free(p); }
 ```
 
-Handling: REJECT through BC-OWN-001. `&x` is not a valid source for an owner, so the owner never exists, and no storage class needs tracking at the drop. Every owner holds null or the exact result of a trusted allocator (decision 6 in the plan).
+Handling: REJECT through BC-OWN-001. `&x` is not a valid source for an owner, so the owner never exists, and no storage class needs tracking at the drop. Every owner holds null or the exact result of a trusted allocator.
 
 ### BC-OWN-003 Owner arithmetic
 
@@ -1072,7 +1072,7 @@ a[i] = malloc(4);
 *a[0] = 1;
 ```
 
-Handling: TRACK. A store is a strong update only when the destination is one concrete place and the loan has exactly one target. A store to `Array[...]` or through a pointer with several targets is a weak update. It adds a possible value and keeps the moved or dropped state. In the example, `*a[0]` must be rejected, and the store `a[i] = ...` must be rejected as a possible leak. Moves work the other way too. A move or drop of a concrete element, such as `free(a[0])`, marks `Array[...]` possibly moved, so a later `free(a[i])` with an unknown `i` is rejected as a possible double free.
+Handling: TRACK. A store is a strong update only when the destination is one concrete place and the loan has exactly one target. A store to `Array[...]` or through a pointer with several targets is a weak update. It adds a possible value and keeps the moved or dropped state. In the example, `*a[0]` must be rejected, and the store `a[i] = ...` must be rejected as a possible leak. A move or drop of an element at a constant index, such as `free(a[0])`, marks `Array[...]` possibly moved, so a later `free(a[i])` with an unknown `i` is rejected as a possible double free.
 
 ### BC-OWN-012 Discarded owner
 
@@ -1156,7 +1156,7 @@ void f(void) {
 }
 ```
 
-Handling: REJECT with `err_leak` for an owner of an allocated object. The object stays alive, but no pointer can drop it. For a BORROW or MUT_BORROW, the conversion is a use with no other effect. The README says this conversion ends the object, which hides the leak.
+Handling: REJECT with `err_leak` for an owner of an allocated object. The object stays alive, but no pointer can drop it. For a BORROW or MUT_BORROW, the conversion is a use with no other effect.
 
 ### BC-OWN-019 Pointer to bool and comparisons
 
@@ -1253,7 +1253,7 @@ void f(struct Arena *OWNER a) {
 }
 ```
 
-Handling: TRACK arena objects as borrows bounded by a shared borrow of the arena. Several results can be live at once, and `arena_destroy` needs the owner with no live loans, so the last store must be rejected. The allocator itself is trusted (ASSUME): its body hands out mutable borrows of disjoint chunks that it reaches through a shared borrow, and bchk cannot prove that the chunks are disjoint. Give it a summary, or keep its body outside the checked translation units, as with `unsafe` code in Rust.
+Handling: TRACK arena objects as borrows bounded by a shared borrow of the arena. Several results can be live at once, and `arena_destroy` needs the owner with no live loans, so the last store must be rejected. The allocator itself is trusted (ASSUME): its body hands out mutable borrows of disjoint chunks that it reaches through a shared borrow, and bchk cannot prove that the chunks are disjoint. Give it a summary, or keep its body outside the checked translation units. In both cases bchk trusts the body without checking it, as Rust trusts code inside an `unsafe` block.
 
 ## 5. Borrows and loans
 
@@ -1437,6 +1437,28 @@ Handling: TRACK `LIFETIME_BOUND(target, ...)` on a parameter. It says that value
 
 At the call site, the loans of the marked argument flow into the result or into the objects behind the target arguments, and they stay live while those values are used. The example must be rejected. The tie constrains both sides. The target cannot use the value after the source's object ends, and a mutable source stays frozen while the target holds its loan. Both constraints start at the call point and end at the last use under NLL rules, so the two sides can end at different points (BC-LOAN-021 to BC-LOAN-033). The attribute is on the parameter declaration, so `fd->hasAttr<LifetimeBoundAttr>()` does not find it. Clang's own `lifetimebound` covers only the `return` target, so the general form needs a `bc_` annotation.
 
+### BC-LOAN-015 Address of a dereference
+
+Clause: 6.5.4.2p3
+
+```c
+int *BORROW b = &*p;
+int *BORROW c = &p[2];
+```
+
+Handling: TRACK `&*e` as the same value as `e`, so binding it to an OWNER moves `e` (BC-OWN-001). TRACK `&e[i]` as `e + i`, except that a constant index on a known array place gives the element place (BC-LOAN-009). Neither is an access to the pointee.
+
+### BC-LOAN-016 Borrow returned without a declared bound
+
+Clause: 6.2.4p2
+
+```c
+int *BORROW pick(int *BORROW a) { return a; }
+int *BORROW pick2(int *BORROW a);
+```
+
+Handling: ACCEPT `pick`, whose bound `a LIFETIME_BOUND(return)` is inferred from its body (BC-CALL-015). A bodiless declaration such as `pick2` has no inferred bound, so its result is trusted to point to a static object (BC-TOOL-011). Callers then get no loan on the argument from it.
+
 ### BC-LOAN-017 Bound between two input parameters
 
 Clause: 6.5.3.3, 6.2.4p2
@@ -1593,7 +1615,7 @@ void set_a(struct Pair *MUT_BORROW p, int *BORROW x LIFETIME_BOUND(p)) { p->a = 
 void f(struct Pair *MUT_BORROW p) { { int y = 0; set_a(p, &y); } int v = *p->b; }
 ```
 
-Handling: TRACK conservatively. A parameter target stands for every place reached through it, so the loan on `y` flows into both `p->a` and `p->b`. The example is rejected, which is a false positive. Targets that name fields, such as `p->a`, would remove it. That syntax is not defined yet.
+Handling: TRACK conservatively. A parameter target stands for every place reached through it, so the loan on `y` flows into both `p->a` and `p->b`. The example is rejected, which is a false positive. Targets that name fields, such as `p->a`, would remove it. The syntax admits only `return`, a MUT_BORROW parameter, a global and a pseudo-global (BC-LOAN-019).
 
 ### BC-LOAN-029 Source and target that alias
 
@@ -1658,28 +1680,6 @@ void push(struct Vec *MUT_BORROW v, int *BORROW item LIFETIME_BOUND(v));
 ```
 
 Handling: ASSUME through BC-TOOL-011. A bound on a prototype or summary is trusted at call sites. A definition in the same translation unit must declare the same bounds (BC-LOAN-019) and is checked against them (BC-LOAN-020).
-
-### BC-LOAN-015 Address of a dereference
-
-Clause: 6.5.4.2p3
-
-```c
-int *BORROW b = &*p;
-int *BORROW c = &p[2];
-```
-
-Handling: TRACK `&*e` as the same value as `e`, so binding it to an OWNER moves `e` (BC-OWN-001). TRACK `&e[i]` as `e + i`, except that a constant index on a known array place gives the element place (BC-LOAN-009). Neither is an access to the pointee.
-
-### BC-LOAN-016 Borrow returned without a declared bound
-
-Clause: 6.2.4p2
-
-```c
-int *BORROW pick(int *BORROW a) { return a; }
-int *BORROW pick2(int *BORROW a);
-```
-
-Handling: ACCEPT `pick`, whose bound `a LIFETIME_BOUND(return)` is inferred from its body (BC-CALL-015). A bodiless declaration such as `pick2` has no inferred bound, so its result is trusted to point to a static object (BC-TOOL-011). Callers then get no loan on the argument from it.
 
 ## 6. Expressions
 
@@ -2270,19 +2270,6 @@ int main(void) { g = malloc(4); atexit(bye); free(g); return 0; }
 
 Handling: REJECT every call to a function whose contract has the `EXIT_TIME` property: it registers code that runs after `main` returns, outside every call path that bchk sees. The built-in summaries give `EXIT_TIME` to `atexit`, `at_quick_exit` and `on_exit`. The property sits on the resolved callee, and no summary can drop it.
 
-### BC-CALL-015 Inferred contracts
-
-Clause: 6.9.1
-
-```c
-int counter;
-struct Vec { int *BORROW items[8]; size_t n; };
-void push(struct Vec *MUT_BORROW v, int *BORROW item) { v->items[v->n++] = item; counter++; }
-void f(struct Vec *MUT_BORROW v) { { int x = 0; push(v, &x); } int y = *v->items[0]; }
-```
-
-Handling: TRACK. For every function whose body bchk sees, infer its `LIFETIME_BOUND` flows and its `GLOBALS` effects from the body, with a fixpoint over the call graph. Callers use the inferred contract. `push` gets `item LIFETIME_BOUND(v)` and `writes(counter)`, so `f` must be rejected. Roles are not inferred: every pointer level still needs a role, and the outermost one is written (BC-DECL-005). Declared annotations stay optional on definitions. When present, they must cover the inferred contract (BC-LOAN-020, BC-GLOB-008). A function that other translation units call needs its contract on the declaration they see, and BC-TOOL-008 compares that declaration with the inferred contract. Bodiless functions keep their trusted contracts (BC-TOOL-011).
-
 ### BC-CALL-011 Constructors and destructors
 
 Clause: 5.1.2.1p1, 6.7.1p10
@@ -2329,6 +2316,19 @@ int h(r) int *r; { return *r; }
 ```
 
 Handling: TRACK `g` in C17 and earlier. The roles come from the parameter declarations in the declaration list, and the role rules apply to them as to prototype parameters. REJECT `h`, because its pointer parameter has no role (BC-DECL-001). A K&R definition does not supply a prototype for later calls, so callers use BC-CALL-013. The existing `knr_promoted` fact stays as information. Promoted parameters are never pointers.
+
+### BC-CALL-015 Inferred contracts
+
+Clause: 6.9.1
+
+```c
+int counter;
+struct Vec { int *BORROW items[8]; size_t n; };
+void push(struct Vec *MUT_BORROW v, int *BORROW item) { v->items[v->n++] = item; counter++; }
+void f(struct Vec *MUT_BORROW v) { { int x = 0; push(v, &x); } int y = *v->items[0]; }
+```
+
+Handling: TRACK. For every function whose body bchk sees, infer its `LIFETIME_BOUND` flows and its `GLOBALS` effects from the body, with a fixpoint over the call graph. Callers use the inferred contract. `push` gets `item LIFETIME_BOUND(v)` and `writes(counter)`, so `f` must be rejected. Roles are not inferred: every pointer level still needs a role, and the outermost one is written (BC-DECL-005). Declared annotations stay optional on definitions. When present, they must cover the inferred contract (BC-LOAN-020, BC-GLOB-008). A function that other translation units call needs its contract on the declaration they see, and BC-TOOL-008 compares that declaration with the inferred contract. Bodiless functions keep their trusted contracts (BC-TOOL-011).
 
 ## 9. Return values and out-parameters
 
@@ -2391,7 +2391,7 @@ int *BORROW glob(void) { return &g; }
 int *BORROW first(int *BORROW a LIFETIME_BOUND, int *BORROW b) { return b; }
 ```
 
-Handling: ACCEPT a BORROW or MUT_BORROW result that points to a static object. A result that points to an argument's object must come from a parameter with a `return` bound, declared or inferred (BC-LOAN-014, BC-LOAN-016, BC-CALL-015). REJECT `first`, because it returns a loan from `b`, which has no mark.
+Handling: ACCEPT a BORROW or MUT_BORROW result that points to a static object. A result that points to an argument's object must come from a parameter with a `return` bound, declared or inferred (BC-LOAN-014, BC-LOAN-016, BC-CALL-015). REJECT `first`, because it returns a loan from `b`, which has no `return` bound.
 
 ### BC-RET-006 Mutable borrow result at the call site
 
@@ -2513,7 +2513,7 @@ void maybe(int *OWNER *MUT_BORROW out, int c) { if (c) *out = malloc(4); }
 void f(int c) { int *OWNER p; maybe(&p, c); free(p); }
 ```
 
-Handling: TRACK whether a callee writes each out-parameter on every path, as part of its contract. If it may skip the write, the caller's place keeps its old state. `f` passes an indeterminate `p` and must be rejected through BC-LIFE-012. With `int *OWNER p = NULL;` it is safe.
+Handling: TRACK whether a callee writes each out-parameter on every path, as part of its contract. If it may skip the write, the caller's place keeps its old state. `f` passes an uninit `p` and must be rejected through BC-LIFE-012. With `int *OWNER p = NULL;` it is safe.
 
 ### BC-RET-016 Taking an owner out of an out-parameter
 
@@ -3129,7 +3129,7 @@ fread(buf, 0, 8, fp);
 size_t n = strxfrm(NULL, s, 0);
 ```
 
-Handling: Every pointer argument is a use, whatever the size argument is, so the `memset` after `free` is rejected (BC-LIFE-013). ACCEPT a zero-size call when every pointer argument is live and assigned, such as the `fread`. The one exception is `strxfrm`, whose first argument may be null when the size is zero (7.26.4.5). Its summary reads `s2`, writes up to `n` bytes of `*s1`, and leaves `*s1` unassigned when the result is `n` or more.
+Handling: Every pointer argument is a use, whatever the size argument is, so the `memset` after `free` is rejected (BC-LIFE-013). ACCEPT a zero-size call when every pointer argument is live and assigned, such as the `fread`. The one exception is `strxfrm`, whose first argument may be null when the size is zero (7.26.4.5). Its summary reads `s2`, writes up to `n` bytes of `*s1`, and leaves `*s1` uninit when the result is `n` or more.
 
 ### BC-LIB-012 Results that alias an argument
 
@@ -3177,7 +3177,7 @@ struct tm *BORROW t1 = localtime(&n);
 struct tm *BORROW t2 = gmtime(&n);
 ```
 
-Handling: REJECT, or TRACK each result as a BORROW of a named hidden static object. Model the hidden object as a pseudo-global in the summary, with `returns` and `writes` effects (BC-GLOB-004, BC-GLOB-016). A later call to any function in the same group invalidates earlier loans on that object. The groups are `getenv` with `setenv` and `putenv`, `strerror`, and `setlocale` with `localeconv`. The time functions use two pseudo-globals (7.29.3p2): `@tm`, returned and written by `localtime` and `gmtime`, and `@time_str`, written and returned by `asctime`, which only reads its `struct tm` argument. `ctime` writes both and returns `@time_str`. Prefer the `_r` forms of the time functions. `tmpnam` has two contracts, chosen at the call site. `tmpnam(NULL)` returns a borrow of `@tmpnam` and writes it. `tmpnam(s)` writes into `s` and returns `s` (`s LIFETIME_BOUND(return)`). REJECT a call whose argument is neither a null constant nor a provably non-null pointer.
+Handling: REJECT, or TRACK each result as a BORROW of a named hidden static object. Model the hidden object as a pseudo-global in the summary, with `returns` and `writes` effects (BC-GLOB-004, BC-GLOB-016). A later call to any function in the same group invalidates earlier loans on that object. The groups are `getenv` with `setenv` and `putenv`, `strerror`, and `setlocale` with `localeconv`. The time functions use two pseudo-globals (7.29.3p2): `@tm`, returned and written by `localtime` and `gmtime`, and `@time_str`, written and returned by `asctime`, which only reads its `struct tm` argument. `ctime` writes both and returns `@time_str`. Prefer the `_r` forms of the time functions. `tmpnam` has two contracts, chosen at the call site. `tmpnam(NULL)` returns a borrow of `@tmpnam` and writes it. `tmpnam(s)` writes into `s` and returns `s` (`s LIFETIME_BOUND(return)`). REJECT `tmpnam(p)` when `p` is neither a null constant nor a provably non-null pointer.
 
 ### BC-LIB-016 Functions that keep a pointer after they return
 
@@ -3190,7 +3190,7 @@ free(s);
 strtok(NULL, " ");
 ```
 
-Handling: REJECT `tss_set` (BC-CALL-012). REJECT `strtok`, `wcstok`, `setvbuf` and `setbuf` until the summary parser supports lifetime bounds. Then TRACK each kept pointer as a lifetime bound to the object that keeps it. For `setvbuf` and `setbuf`, that is `buf LIFETIME_BOUND(stream)` with the stream parameter a MUT_BORROW (BC-LOAN-019). For `strtok`, it is `s LIFETIME_BOUND(return, @strtok)` with `s` a MUT_BORROW, because `strtok` writes null characters into `s` and returns a pointer into it. Every call has `writes(@strtok)` (BC-GLOB-006, BC-GLOB-016). `wcstok` gets a bound from `s` to `return` and to its context argument `ptr`, with `s` a MUT_BORROW.
+Handling: REJECT `tss_set`, which keeps its pointer in thread-specific storage after the call returns (BC-CALL-012). REJECT `strtok`, `wcstok`, `setvbuf` and `setbuf` until the summary parser supports lifetime bounds. Then TRACK each kept pointer as a lifetime bound to the object that keeps it. For `setvbuf` and `setbuf`, that is `buf LIFETIME_BOUND(stream)` with the stream parameter a MUT_BORROW (BC-LOAN-019). For `strtok`, it is `s LIFETIME_BOUND(return, @strtok)` with `s` a MUT_BORROW, because `strtok` writes null characters into `s` and returns a pointer into it. Every call has `writes(@strtok)` (BC-GLOB-006, BC-GLOB-016). `wcstok` gets a bound from `s` to `return` and to its context argument `ptr`, with `s` a MUT_BORROW.
 
 ### BC-LIB-017 FILE streams
 
@@ -3235,7 +3235,7 @@ struct s { int *BORROW p; } v;
 fread(&v, sizeof v, 1, f);
 ```
 
-Handling: REJECT `fread`, `fgets`, `fscanf`, `sscanf` and the other library calls that write bytes through `void *` or `char *` when the argument's type before conversion contains a pointer.
+Handling: REJECT `fread`, `fgets`, `fscanf`, `sscanf` and every other summarized call that writes bytes through a `void *` or `char *` argument when the argument's type before conversion contains a pointer.
 
 ### BC-LIB-021 Conversion functions with endptr
 
@@ -3248,32 +3248,6 @@ void h(void) { char buf[8] = "1.5"; (void)strtod(buf, &g); }
 ```
 
 Handling: TRACK every function with an `endptr` parameter the same way: `strtol`, `strtoll`, `strtoul`, `strtoull`, `strtod`, `strtof`, `strtold`, `strtod32`, `strtod64`, `strtod128`, and the `wcsto` counterparts. Each summary is `nptr LIFETIME_BOUND(endptr)`. The store through `endptr` is a pointer derived from `nptr` with the role of `nptr`. Both examples store a pointer into a local array in a global and must be rejected. A null `endptr` is valid and creates no flow.
-
-### BC-LIB-028 Output-buffer functions
-
-Clause: 7.23.6.5p2, 7.23.6.6p2, 7.24.1.3p2
-
-```c
-void f(void) {
-    char buf[8] = "";
-    char *BORROW r = buf;
-    sprintf(buf, "%d", 1);
-    char c = *r;
-}
-```
-
-Handling: TRACK a MUT_BORROW write of the destination at the first parameter of `sprintf`, `snprintf`, `vsprintf`, `vsnprintf` and every `strfrom` function. The destination is not moved or owned. The write conflicts with the live shared borrow `r`, so the example must be rejected. Apply BC-EXPR-007 and BC-LIB-020 when the destination's pointee contains a pointer. The variadic arguments follow BC-CALL-008.
-
-### BC-LIB-029 Time functions that write a caller object
-
-Clause: 7.29.2.3p2, 7.29.2.5p3, 7.29.2.6p2, 7.29.3.5p2
-
-```c
-void f(time_t *MUT_BORROW t) { time(t); }
-void g(struct tm *MUT_BORROW tm) { const struct tm *BORROW r = tm; mktime(tm); int s = r->tm_sec; }
-```
-
-Handling: TRACK a MUT_BORROW of the pointer argument for each of these, with no kept pointer: `mktime` and `timegm` write `*timeptr`, `time` writes `*timer`, `timespec_get` and `timespec_getres` write `*ts`, and `strftime` writes `s`. In `g`, the write conflicts with the live shared borrow `r`, so the read must be rejected. `time(NULL)` is valid.
 
 ### BC-LIB-022 qsort and bsearch callbacks
 
@@ -3305,7 +3279,7 @@ Clause: 7.5
 int e = errno;
 ```
 
-Handling: TRACK `errno` as a static `int` object. Its expansion is often a call to a library function, which needs a summary that returns a static BORROW.
+Handling: TRACK `errno` as a static `int` object. On glibc it expands to a call of `__errno_location`, so that function needs a summary that returns a static BORROW.
 
 ### BC-LIB-025 alloca
 
@@ -3338,4 +3312,30 @@ int *BORROW q = kill_dependency(p);
 atomic_thread_fence(memory_order_seq_cst);
 ```
 
-Handling: REJECT through BC-DECL-013. These names come from `<stdatomic.h>`, which bchk bans.
+Handling: ACCEPT both under the single-threaded assumption, through a summary with no owner, loan, drop or store. `atomic_thread_fence` has no effect. `kill_dependency` returns its argument with the argument's role and place. An atomic type that contains a pointer, and an atomic builtin with a pointer argument, are rejected through BC-DECL-013.
+
+### BC-LIB-028 Output-buffer functions
+
+Clause: 7.23.6.5p2, 7.23.6.6p2, 7.24.1.3p2
+
+```c
+void f(void) {
+    char buf[8] = "";
+    char *BORROW r = buf;
+    sprintf(buf, "%d", 1);
+    char c = *r;
+}
+```
+
+Handling: TRACK a MUT_BORROW write of the destination at the first parameter of `sprintf`, `snprintf`, `vsprintf`, `vsnprintf` and every `strfrom` function. The destination is not moved or owned. The write conflicts with the live shared borrow `r`, so the example must be rejected. Apply BC-EXPR-007 and BC-LIB-020 when the destination's pointee contains a pointer. The variadic arguments follow BC-CALL-008.
+
+### BC-LIB-029 Time functions that write a caller object
+
+Clause: 7.29.2.3p2, 7.29.2.5p3, 7.29.2.6p2, 7.29.3.5p2
+
+```c
+void f(time_t *MUT_BORROW t) { time(t); }
+void g(struct tm *MUT_BORROW tm) { const struct tm *BORROW r = tm; mktime(tm); int s = r->tm_sec; }
+```
+
+Handling: TRACK a MUT_BORROW of the pointer argument for each of these, with no kept pointer: `mktime` and `timegm` write `*timeptr`, `time` writes `*timer`, `timespec_get` and `timespec_getres` write `*ts`, and `strftime` writes `s`. In `g`, the write conflicts with the live shared borrow `r`, so the read must be rejected. `time(NULL)` is valid.
