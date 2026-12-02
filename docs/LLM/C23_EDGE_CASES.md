@@ -174,7 +174,7 @@ void keep(int *BORROW p);
 void f(void) { int x = 0; keep(&x); }
 ```
 
-Handling: ASSUME. This is the single trust rule for bodiless functions. A function without a body in the checked translation units has a contract when a summary exists for it, or when a declaration outside the system headers gives a resolved role to every pointer level of its parameters and result. The contract must cover every effect relevant to the model: roles, lifetime flows, global access, retained pointers, out-parameter preconditions and postconditions, callback targets and timing, allocation and destruction, noreturn and forbidden execution properties. Missing effects mean none. Trust therefore includes the absence of hidden handlers, threads, nonlocal jumps and later callbacks. A declaration cannot override a mandatory library summary or erase its properties (BC-LIB-001). A bodiless function with neither form of contract is rejected at its call sites (BC-CALL-002). The README must state these assumptions and the limit of checking only the supplied files.
+Handling: ASSUME. This is the single trust rule for bodiless functions. A function without a body in the checked translation units has a contract when a summary exists for it, or when a declaration outside the system headers gives a resolved role to every pointer level of its parameters and result. The contract must cover every effect relevant to the model: roles, lifetime flows, global access, retained pointers, out-parameter preconditions and postconditions, callback targets and timing, allocation and destruction, noreturn and forbidden execution properties. Missing effects mean none. External borrowed results still require an explicit source under BC-LOAN-016. Missing source information makes the contract incomplete rather than supplying an implicit static origin. Trust therefore includes the absence of hidden handlers, threads, nonlocal jumps and later callbacks. A declaration cannot override a mandatory library summary or erase its properties (BC-LIB-001). A bodiless function with neither form of contract is rejected at its call sites (BC-CALL-002). The README must state these assumptions and the limit of checking only the supplied files.
 
 ### BC-TOOL-012 System headers
 
@@ -201,7 +201,7 @@ void external(int *BORROW p);
 void f(void) { int x = 0; external(&x); }
 ```
 
-Handling: ASSUME that the deployed program uses the checked configuration, target ABI and complete external contracts. The example is safe only if `external` obeys BC-TOOL-011 and does not retain `p`. The single-threaded model assumes no hidden threads, asynchronous user handlers, unmodelled nonlocal transfers or runtime code replacement. Checked calls that could create those effects are rejected. Bounds, null checks, alignment and general scalar initialization remain outside the proof. Unrelated undefined behavior can invalidate a C execution, so the guarantee is conditional on those external obligations. This condition never assumes away dangling pointers, invalid ownership transfer or pointer initialization that the model must check. Record trusted annotations, allocator guarantees and the all-bits-zero null-pointer assumption explicitly. Do not claim that Clang defines `__STDC_ANALYZABLE__` or require Annex L as a substitute for these obligations.
+Handling: ASSUME that the deployed program uses the checked configuration, target ABI and complete external contracts. The example is safe only if `external` obeys BC-TOOL-011 and does not retain `p`. The single-threaded model assumes no hidden threads, asynchronous user handlers, unmodelled nonlocal transfers or runtime code replacement. Checked calls that could create those effects are rejected. Bounds, null checks, alignment and general scalar initialization remain outside the proof. Unrelated undefined behavior can invalidate a C execution, so the guarantee is conditional on those external obligations. This condition never assumes away dangling pointers, invalid ownership transfer or pointer initialization that the model must check. Record trusted annotations, allocator guarantees and the all-bits-zero null-pointer assumption explicitly. Explicit `unreachable` assertions are also trusted and must never execute (BC-FLOW-003). Do not claim that Clang defines `__STDC_ANALYZABLE__` or require Annex L as a substitute for these obligations.
 
 ## 2. Declarations and types
 
@@ -339,7 +339,7 @@ typedef union { int a; } T;
 struct S { union { int *p; long n; }; };
 ```
 
-Handling: REJECT a union type that contains a pointer at any depth: at file scope, in a function body, behind a typedef, as a named member and as an anonymous member of a struct. The type walk must look inside struct fields and array elements. ACCEPT a union whose members contain no pointer, such as `union U` here. Its members alias, but no loan, owner or lifetime can depend on that.
+Handling: REJECT a union type that contains a pointer at any depth: at file scope, in a function body, behind a typedef, as a named member and as an anonymous member of a struct. The type walk must look inside struct fields and array elements. ACCEPT a union whose members contain no pointer, such as `union U` here. Taking a member's address still creates a loan. Treat distinct member views and their subobjects as potentially overlapping through the union storage. Preserve that union ancestor when resolving anonymous-member paths. Apply ordinary read and write conflicts to these views. Pointer-free storage does not establish disjointness.
 
 ### BC-DECL-013 Atomic types and operations
 
@@ -602,7 +602,9 @@ void a(int *MUT_BORROW *BORROW p);
 void b(int *OWNER *BORROW p);
 ```
 
-Handling: TRACK with restricted access. Through a BORROW level, inner levels allow only shared access. In `a`, the inner MUT_BORROW can be read, but `**p` cannot be written through it. In `b`, the inner owner cannot be moved out or dropped (BC-OWN-009). Inheritance never produces these combinations, because it copies one role inward. Optionally warn when an explicit inner role is stronger than what the outer level allows.
+Handling: TRACK with restricted access. Through a BORROW level, inner levels allow only shared access. In `a`, reading the inner MUT_BORROW can supply shared access, but `**p` cannot be written through it. In `b`, the inner owner cannot be moved out or dropped (BC-OWN-009). Preserve this restriction through derived values, assignments, casts, calls and returns. Reading the inner pointer must not create independent mutable permission or remove the shared-access dependency.
+
+Require recursively matching roles for stored pointer slots beneath a pointer view. Apply this compatibility check at assignments, calls, casts and returns, including shared views. Reject a conversion that relabels an OWNER or MUT_BORROW slot as a BORROW slot. Borrowing the pointer value stored in the slot remains allowed under the ordinary value-conversion rules. Inheritance resolves missing annotations and grants no conversion permission. Optionally warn when an explicit inner role is stronger than what the outer level allows.
 
 ### BC-DECL-034 Typedef inner roles with an unannotated outer level
 
@@ -696,7 +698,7 @@ void f(int n) {
 }
 ```
 
-Handling: TRACK. Each iteration creates a new `x`. A loan from the previous iteration is dead at the next one, and the read of `*p` must be rejected.
+Handling: TRACK. Each iteration creates a new `x`. The object referred to from the previous iteration has ended, so the read of `*p` must be rejected. A new instance at the same source site or runtime address cannot restore the old pointer's validity. Apply the same identity rule to recursive activations and repeated allocation. A finite abstraction must preserve ended-instance alternatives and outstanding ownership obligations. Summary labels alone cannot establish exact-slot transfer or unique ownership.
 
 ### BC-LIFE-003 Returning the address of a local
 
@@ -718,7 +720,7 @@ struct S { int *BORROW p; };
 void g(struct S *MUT_BORROW s) { int y; s->p = &y; }
 ```
 
-Handling: REJECT. Give every place reached through a parameter, a global or a heap pointer an origin that outlives the function. A loan on a local or parameter object that flows into such an origin is an error.
+Handling: REJECT the examples because each leaves a local-address loan in externally observable storage. Returning access to caller-owned storage requires valid borrow state. A temporary local-address store can be accepted if a strong replacement removes it before re-exposure, including normal return or an observing call. Apply declared lifetime bounds to surviving parameter-derived loans. Globals follow their observation and exit rules under BC-GLOB-013, BC-GLOB-033 and BC-GLOB-035. Explicit output-initialization guarantees remain separate. A local object that never escapes may contain a dead borrow if no later operation reads it.
 
 ### BC-LIFE-005 Parameters at function exit
 
@@ -948,7 +950,7 @@ int *BORROW *OWNER b = realloc(a, 4 * sizeof *b);
 int *BORROW p = b[3];
 ```
 
-Handling: TRACK growth only on the success branch of BC-LIB-006. Preserve the old prefix's initialization, loans and nested owner state, then rebase that state to the replacement allocation. Pointer-bearing bytes in the new tail are treated as uninitialized. The read of `b[3]` must be rejected. Never mark preserved owners absent merely because the array also has an uninitialized tail. If the model cannot distinguish the regions, reject growth of an owner-bearing element type. On failure, the old allocation and all its state remain unchanged.
+Handling: REJECT the raw owner-argument `realloc` in the example under BC-LIB-006. A supported custom consuming replacement must preserve the retained prefix's initialization and nested owner obligations, and treat new pointer-bearing tail storage as uninitialized. Distinguish loans on separate live allocations from references into the allocation being replaced. The latter become unusable when that allocation ends, including references stored inside the preserved prefix. Never erase preserved owners through a blanket uninitialized state. Reject a replacement whose preserved regions, nested obligations or pointer validity cannot be established.
 
 ### BC-LIFE-022 ASSUME_INIT
 
@@ -958,7 +960,9 @@ Clause: 6.7.11
 void f(void) { int *BORROW p ASSUME_INIT; int v = *p; }
 ```
 
-Handling: ASSUME that `ASSUME_INIT` supplies valid pointer state. It is a trust escape for initialization outside the checked code. The claim covers roles, pointer provenance, live pointees, ownership uniqueness and outstanding destruction obligations. It must not erase a live owner or supply two owners for one allocation. Emit the written assertion as an input fact. Datalog applies the documented trusted transition. Record this limit in BC-TOOL-013.
+Handling: ASSUME that `ASSUME_INIT` supplies valid pointer state. It is a trust escape for initialization outside the checked code. The claim covers roles, pointer provenance, live pointees, ownership uniqueness and outstanding destruction obligations. It must not erase a live owner or supply two owners for one allocation.
+
+The trusted transition must supply origin and permission dependencies sufficient for subsequent checks. Unknown origin cannot imply freshness, disjointness or an empty dependency set. Any lifetime or exclusivity facts supplied through trust remain explicit external obligations. Emit the written assertion as an input fact. Datalog applies the documented trusted transition. Record these assumptions in BC-TOOL-013.
 
 ## 4. Ownership and provenance
 
@@ -1079,7 +1083,7 @@ DESTROY void node_free(struct Node *OWNER n) { if (n) { node_free(n->next); free
 Handling: TRACK a move out of a place under a dereference or an index as a partial move of that place, with rules by the role of the base:
 
 - Through a BORROW base, REJECT the move. A shared borrow cannot give up what it reaches.
-- Through a MUT_BORROW base, the place must hold a valid owner or null again before the borrow's last use and before the function returns. REJECT `take`, which leaves `s->p` moved. ACCEPT `swap`, which stores a new owner first.
+- Through a MUT_BORROW base, restore the place to a valid owner or null before caller access resumes or another operation can observe it. Intermediate partial state remains local. The restoring store may be the final local use of the borrow. Ending that borrow cannot erase the restoration obligation. REJECT `take`, which leaves `s->p` moved. ACCEPT `swap`, which stores a new owner first.
 - Through an OWNER base, ACCEPT. The base object becomes partly moved, and it may then be dropped without the moved field (BC-OWN-017). `node_free` moves `n->next` into the recursive call and then frees `n`.
 
 An element of a local array is a place without a dereference, so `free(a[0])` is an ordinary move (BC-OWN-011).
@@ -1107,7 +1111,9 @@ a[i] = malloc(4);
 *a[0] = 1;
 ```
 
-Handling: TRACK. A store is a strong update only when the destination is one concrete place and the loan has exactly one target. A store to `Array[...]` or through a pointer with several targets is a weak update. It adds a possible value and keeps the moved or dropped state. In the example, `*a[0]` must be rejected, and the store `a[i] = ...` must be rejected as a possible leak. A move or drop of an element at a constant index, such as `free(a[0])`, marks `Array[...]` possibly moved, so a later `free(a[i])` with an unknown `i` is rejected as a possible double free.
+Handling: TRACK strong updates only for one precisely identified slot per possible execution. A unique borrow can identify such a slot without a fixed runtime address. One abstract allocation-site identifier that represents several possible target objects is insufficient.
+
+Require exact source and destination slots for OWNER and MUT_BORROW value transfers, including aggregate and summarized operations. OWNER drops also require an exact slot. Reject a transfer of an OWNER or MUT_BORROW value through a dynamic index or multi-target alias when the slot is uncertain. Mutable access to pointer-free elements remains supported under the ordinary overlap rules. Keep conservative weak updates for shared-borrow values. A weak update joins possible loans and preserves possible invalid state. It cannot prove definite assignment or remove an ownership obligation. A constant-index move also marks overlapping dynamic-index state possibly moved. The example rejects the uncertain owner store and the later read through the moved element.
 
 ### BC-OWN-012 Discarded owner
 
@@ -1270,7 +1276,7 @@ struct T *OWNER pool_get(struct Pool *BORROW p);
 void f(struct Pool *BORROW p) { struct T *OWNER t = pool_get(p); free(t); }
 ```
 
-Handling: ASSUME through BC-TOOL-011. With one destroy function per type, every allocator that returns an owner of a type must hand out objects that the type's destroy function accepts. `pool_get` here claims that `free` can destroy its result. If that is false, the pool must return a wrapper type with its own `DESTROY`, or return borrows (BC-OWN-025).
+Handling: ASSUME through BC-TOOL-011. With one destroy function per type, every allocator that returns an owner of a type must hand out objects that the type's destroy function accepts. `pool_get` here claims that `free` can destroy its result. If that is false, the pool must return a wrapper type with its own `DESTROY`. Borrowed arena chunks remain deferred under BC-OWN-025.
 
 ### BC-OWN-025 Arena allocation
 
@@ -1288,7 +1294,35 @@ void f(struct Arena *OWNER a) {
 }
 ```
 
-Handling: TRACK arena objects as borrows bounded by a shared borrow of the arena. Several results can be live at once, and `arena_destroy` needs the owner with no live loans, so the last store must be rejected. The allocator itself is trusted (ASSUME): its body hands out mutable borrows of disjoint chunks that it reaches through a shared borrow, and bchk cannot prove that the chunks are disjoint. Give it a summary, or keep its body outside the checked translation units. In both cases bchk trusts the body without checking it, as Rust trusts code inside an `unsafe` block.
+Handling: REJECT the borrowed-chunk allocator contract in the initial model. A lifetime bound on a shared arena handle does not establish fresh, disjoint mutable regions. A summary cannot bypass this restriction by asserting only the bound. Defer the fresh-region effect, chunk stability and arena reset semantics. Custom allocators that return independent OWNER values remain supported under BC-OWN-024. Ordinary reborrows of existing storage still use the normal access and overlap rules.
+
+### BC-OWN-026 Ordinary writes through an owner
+
+Clause: 6.5.17.2, 6.5.17.3, 6.5.3.5
+
+```c
+void f(int *OWNER p) { *p = 2; free(p); }
+void g(int *OWNER p) { int *MUT_BORROW m = p; *m = 2; free(p); }
+```
+
+Handling: REJECT `f` and ACCEPT `g` when no other live loan conflicts. Ordinary post-initialization writes through an OWNER pointer require an explicit MUT_BORROW view. Do not create an implicit mutable reborrow solely to permit a direct owner write. The mutable view in `g` ends at its last use, before `free(p)`. Direct initialization of uninitialized storage, ownership moves and destruction use their separate rules. Initialization must establish previously uninitialized or moved state and must obey alias and overwrite checks. It cannot authorize repeated ordinary writes by calling them initialization. Existing MUT_BORROW values retain their normal write permission and supported call reborrows. This is a bchk access restriction beyond C's assignment rules.
+
+### BC-OWN-027 Ownership cycles and lost roots
+
+Clause: 6.5.17.2, 6.2.4p2, 7.24.3.3
+
+```c
+struct Node { struct Node *OWNER next; };
+void f(void) {
+    struct Node *OWNER p = malloc(sizeof *p);
+    p->next = NULL;
+    p->next = p;
+}
+```
+
+Handling: REJECT the final transfer. It moves the root owner into its own allocation. The allocation's ownership obligation remains, but no usable owner outside that allocation can reach it. Unchanged bytes in moved `p` cannot recover ownership.
+
+Require live owned allocations to remain reachable from usable owner roots in frames, globals or value carriers through acyclic nested ownership. Reject cycles through several allocations and transfers into an owned descendant. Check possible cycles and lost roots at merges and summarized transfers. Unknown ancestry cannot establish safe transfer. Ordinary rooted recursive structures remain supported. Ownership cycles are separate from retained-borrow cycles under BC-LOAN-025.
 
 ## 5. Borrows and loans
 
@@ -1421,7 +1455,9 @@ int *MUT_BORROW c = a + 1;
 *b = 1; *c = 2;
 ```
 
-Handling: TRACK. Arithmetic issues a new loan with the footprint `Array[...]` on the base array and checks it against live loans at that point. The example must be rejected. For an object outside an array, the footprint stays the object (6.5.7p8).
+Handling: TRACK arithmetic as a derivation from existing authority. An ordinary MUT_BORROW destination moves mutable source authority into the derived value. In-place arithmetic updates the same slot. A shared destination uses shared conversion, and supported call reborrows preserve their parent dependency.
+
+Use the conservative footprint `Array[...]` on the base array and check live-loan conflicts. This widened footprint approximates overlap and grants no authority beyond the source's retained region. Reject when the operation's required authority cannot be established. The example rejects because the derived footprint conflicts with the live loan in `b`. For an object outside an array, the footprint stays the object (6.5.7p8).
 
 ### BC-LOAN-011 Pointer arguments borrow the whole object
 
@@ -1445,7 +1481,7 @@ void set(int *MUT_BORROW p) { *p = 1; }
 void f(int *MUT_BORROW m) { set(m); *m = 2; }
 ```
 
-Handling: ACCEPT. Passing a mutable borrow to a parameter is an implicit reborrow that ends when the call returns.
+Handling: ACCEPT the example. Passing a mutable borrow to a borrowing parameter creates an implicit child reborrow rather than copying exclusive permission. If no loan escapes, the child can end when the call returns. If a result, out-parameter or global retains a derived loan, keep the child dependency until its last possible use or a valid replacement. Restore parent access only after conflicting child loans end. Shared reborrows permit compatible parent reads while excluding writes and ownership transfers. Nested reborrows preserve the same dependency transitively.
 
 ### BC-LOAN-013 String literals
 
@@ -1492,7 +1528,7 @@ int *BORROW pick(int *BORROW a) { return a; }
 int *BORROW pick2(int *BORROW a);
 ```
 
-Handling: ACCEPT `pick`, whose bound `a LIFETIME_BOUND(return)` is inferred from its body (BC-CALL-015). A bodiless declaration such as `pick2` has no inferred bound, so its result is trusted to point to a static object (BC-TOOL-011). Callers then get no loan on the argument from it.
+Handling: ACCEPT `pick`, whose bound `a LIFETIME_BOUND(return)` is inferred from its body (BC-CALL-015). Reject a call to bodiless `pick2` until its borrowed result has a declared source. Every external BORROW or MUT_BORROW result needs a parameter-to-result bound, a named global return source or an explicit summary origin. Apply this requirement to borrowed subobjects of aggregate results too. An omitted source establishes neither static lifetime nor disjointness. Named hidden-state origins must preserve possible aliasing between functions and repeated calls. A null result adds no loan, but does not excuse an undeclared non-null alternative.
 
 ### BC-LOAN-017 Bound between two input parameters
 
@@ -1576,20 +1612,40 @@ void g(void) {
 }
 ```
 
-Handling: ACCEPT both. A loan that flows through a bound stays live only while the target's contents can still be used. In `f`, nothing reads `v` after `x` ends. In `g`, the store `r = &glob` kills the flowed loan before the read. The subset facts must be location-sensitive, so a tie made at the call point does not force both sides to end at the same point.
+Handling: REJECT `f` and ACCEPT `g`. Returning access to a caller-owned object makes its contents observable again. In `f`, the caller could read the loan on `x` after `x` ends. The callee must restore valid borrow state before returning access, even without a later read inside the callee. A temporary local-address store is permitted only if valid state is restored before re-exposure.
+
+In `g`, the local store `r = &glob` replaces the dead loan before any read. Location-sensitive subset facts preserve this distinction. Declared output-initialization guarantees remain separate from borrow validity.
 
 ### BC-LOAN-023 Mutable source frozen while the target holds it
 
 Clause: 6.5.3.3, 6.2.4
 
 ```c
-struct MVec { int *MUT_BORROW items[8]; size_t n; };
-void mpush(struct MVec *MUT_BORROW v, int *MUT_BORROW m LIFETIME_BOUND(v));
-void bad(struct MVec *MUT_BORROW v) { int x = 0; mpush(v, &x); x = 1; use(v); }
-void ok(struct MVec *MUT_BORROW v) { int x = 0; mpush(v, &x); use(v); x = 1; }
+struct MSlot { int *MUT_BORROW item; };
+void keep(struct MSlot *MUT_BORROW v, int *MUT_BORROW m LIFETIME_BOUND(v)) {
+    v->item = m;
+}
+void bad(void) {
+    int x = 0;
+    struct MSlot v = {0};
+    keep(&v, &x);
+    x = 1;
+    int y = *v.item;
+    v.item = NULL;
+}
+void ok(void) {
+    int x = 0;
+    struct MSlot v = {0};
+    keep(&v, &x);
+    int y = *v.item;
+    v.item = NULL;
+    x = 1;
+}
 ```
 
-Handling: REJECT `bad` with `err_mut_conflict` and ACCEPT `ok`. After the call, the mutable loan on `x` lives in `v`. The caller cannot use `x` until the last use of `v`'s contents. For a BORROW source, the caller may still read `x` but cannot write it while the loan is live.
+Handling: REJECT `bad` with `err_mut_conflict` and ACCEPT `ok`. The store in `keep` transfers the mutable value into one exact slot. A whole-object lifetime bound cannot authorize an uncertain dynamic-index transfer (BC-OWN-011). After the call, the mutable loan on `x` lives in `v.item`. The write to `x` in `bad` conflicts with its later use through `v.item`.
+
+In `ok`, the strong null store removes the retained loan before the write to `x`. For a BORROW source, the caller may still read `x` but cannot write it while the loan is live. If the target instead belongs to the caller, restore valid state before returning access. A final local use of that target does not permit leaving a dangling field for the caller (BC-LOAN-022).
 
 ### BC-LOAN-024 Target ends before the source
 
@@ -1616,7 +1672,7 @@ void f(void) { struct N p = {0}, q = {0}; link(&p, &q); p.peer = 0; use(q.peer);
 void g(void) { struct N p = {0}, q = {0}; link(&p, &q); use(q.peer); p.peer = 0; }
 ```
 
-Handling: TRACK. Each argument's loan flows into the other's object, so the subset graph has a cycle. The rules must terminate on cycles, which datalog does. After the call, each object is frozen while the other's contents are used. REJECT `f`, because it writes `p.peer` while the later read of `q.peer` keeps the mutable loan on `p` live. ACCEPT `g`, because the last use of `q.peer` comes before the write.
+Handling: REJECT contracts that create a retained-borrow dependency cycle between distinct mutable parameter targets. This includes `link` and both example calls. Apply the restriction to declared and inferred flows, including flows composed through other calls. Check the instantiated targets for aliases as well as the formal parameter graph. A contract cannot bypass the restriction by omitting an inferred flow. Defer cyclic permission and loan-ending support. Recursive types, recursive calls and cyclic subset relations used by the analysis remain supported. Datalog convergence alone does not establish safe access or loan termination.
 
 ### BC-LOAN-026 Bounds forwarded through calls
 
@@ -1628,7 +1684,7 @@ void bare(struct Vec *MUT_BORROW v, int *BORROW item) { push(v, item); }
 int *BORROW via(int *BORROW a LIFETIME_BOUND(return)) { int *BORROW r; pick(&r, a); return r; }
 ```
 
-Handling: ACCEPT all three. Inside a callee, a call to another bounded function creates a flow from the argument to the target. Declared bounds must permit every flow that the inner calls create, as in `outer` and `via`. `bare` declares no bound, so its contract `item LIFETIME_BOUND(v)` is inferred (BC-CALL-015). Flows compose: `a` reaches `r` through `pick`, then `r` reaches the result.
+Handling: ACCEPT the shown forwarding flows when their ordinary call and output-state checks pass. Inside a callee, a bounded call propagates its argument dependencies to the targets. Declared bounds must cover the resulting flows, as in `outer` and `via`. `bare` infers `item LIFETIME_BOUND(v)` from its body. Composition must retain all source dependencies and reject the mutual-retention cycles excluded by BC-LOAN-025. Use the ordinary definite-assignment rule for `r`, including an unconditional initialization guarantee from `pick`.
 
 ### BC-LOAN-027 Target with several pointer levels
 
@@ -1650,7 +1706,9 @@ void set_a(struct Pair *MUT_BORROW p, int *BORROW x LIFETIME_BOUND(p)) { p->a = 
 void f(struct Pair *MUT_BORROW p) { { int y = 0; set_a(p, &y); } int v = *p->b; }
 ```
 
-Handling: TRACK conservatively. A parameter target stands for every place reached through it, so the loan on `y` flows into both `p->a` and `p->b`. The example is rejected, which is a false positive. Targets that name fields, such as `p->a`, would remove it. The syntax admits only `return`, a MUT_BORROW parameter, a global and a pseudo-global (BC-LOAN-019).
+Handling: TRACK field precision according to the available contract. A checked body can infer that only `p->a` receives `x`. A caller with only the broad external bound must conservatively include every permitted destination behind `p`. Field-sensitive aggregate copies do not narrow that external contract.
+
+REJECT `f` even with the precise inferred flow. It leaves a loan on local `y` in caller-owned `p->a` when returning access. That violates BC-LOAN-022 regardless of the read through `p->b`. The rejection is required for valid caller-visible state. The bound syntax still admits only `return`, a MUT_BORROW parameter, a global and a pseudo-global. Written field-specific targets remain deferred, and inferred mappings do not enable the pointer-level targets rejected by BC-LOAN-027.
 
 ### BC-LOAN-029 Source and target that alias
 
@@ -1704,7 +1762,11 @@ void f(struct Vec *MUT_BORROW v) {
 }
 ```
 
-Handling: TRACK both flows. The read of `*r` must be rejected through the `return` target, and any later read of `v`'s contents must be rejected through the `v` target.
+Handling: TRACK both flows. The read of `*r` must be rejected through the `return` target. Returning access to `*v` with a newly dangling field is also rejected under BC-LOAN-022.
+
+A mutable source may have several lifetime-bound targets only when moves, alternative control-flow paths or reborrow dependencies preserve exclusive permission over overlapping storage. Bounds describe possible flows and grant no permission to duplicate a mutable borrow. Preserve the common source identity and possible aliasing across results, retained outputs and globals. Check complete loan lifetimes, including creation and future uses. Accesses in separate statements do not establish exclusivity by themselves.
+
+A child reborrow suspends conflicting parent access until the child ends (BC-LOAN-012). A body that moves a mutable value into an output and then returns the moved source is rejected. Apply the same exclusivity checks to complete external contracts. For example, a contract may place a mutable source in either an output or the result. If safe use depends on knowing which target received it, preserve that distinction or reject the call. Disjoint referent footprints retain their ordinary independent permissions.
 
 ### BC-LOAN-033 Bounds on functions without a body
 
@@ -1798,7 +1860,7 @@ Qualifier-only conversions preserve identity and roles. A summarized result that
 
 Check `CK_BitCast` and `CK_NoOp` on `ImplicitCastExpr` and `CStyleCastExpr`. Do not strip casts before this check.
 
-A cast also converts roles, by the same rules as an assignment to a destination of the cast type. An OWNER cast type requires an owner value or null (BC-OWN-001). A BORROW or MUT_BORROW cast type issues the matching loan on an owner, or copies a borrow's loans, and a BORROW cannot become a MUT_BORROW. A cast type without a role keeps the operand's role. REJECT any other role change:
+A cast also converts roles, by the same rules as an assignment to a destination of the cast type. An OWNER cast type requires an owner value or null (BC-OWN-001). A BORROW cast type borrows an owner, copies a shared borrow or creates a shared child reborrow of a mutable source. A MUT_BORROW cast type borrows an owner or moves a mutable source. A shared borrow cannot become a mutable borrow. Preserve parent-child dependencies and the per-level access restrictions of BC-DECL-033. A cast type without a role keeps the operand's role. REJECT any other role change:
 
 ```c
 void take(int *OWNER p) { free(p); }
@@ -1891,7 +1953,13 @@ void sink(struct S s);
 struct S dup(struct S s) { return s; }
 ```
 
-Handling: TRACK every pointer-bearing subobject recursively, including array elements, nested records and anonymous members. An aggregate value read requires each such source subobject to be assigned. Apply role conversion to matching source and destination subobjects. OWNER and MUT_BORROW state moves, while BORROW loans copy. Overwriting a live destination owner leaks. Loan sets may still collapse conservatively across the copied subtree, as in BC-EXPR-020. Preserve separate owner identities and destruction obligations. Apply the rule to assignment, initialization, arguments, returns and value carriers. An exact self-assignment transfers no ownership and leaks nothing. It still requires every pointer-bearing source subobject to be assigned. Byte copies use BC-LIB-009's additional representation and overlap restrictions. Flexible tails use BC-DECL-021. After the example's copy, `a.p` is moved and `b.p` owns its allocation.
+Handling: TRACK every pointer-bearing subobject recursively, including array elements, nested records and anonymous members. An aggregate value read requires each such source subobject to be assigned. Apply role conversion to matching source and destination subobjects. OWNER and MUT_BORROW state moves, while BORROW loans copy. Preserve each subobject's loans, owner identity and reborrow dependencies separately.
+
+Do not merge loans from distinct fields merely because the aggregate is copied. Uncertain indices, aliases and contract flows retain conservative joins. Overwriting a live destination owner leaks.
+
+Copying into another aggregate uses destination field storage with its own identity. An embedded pointer to a source field retains that referent. It does not become a pointer to the corresponding destination field. If the source object ends, a later use of that embedded pointer rejects. OWNER pointer moves preserve the allocated referent's identity and remain subject to BC-RET-008's live-loan restriction.
+
+Apply the rule to assignment, initialization, arguments, returns and value carriers. An exact self-assignment transfers no ownership and leaks nothing. It still requires every pointer-bearing source subobject to be assigned. Byte copies follow the whole-element and provably disjoint pointer-bearing range rules of BC-LIB-009. Flexible tails use BC-DECL-021. After the example's copy, `a.p` is moved and `b.p` owns its allocation.
 
 ### BC-EXPR-013 Initializer lists
 
@@ -1972,9 +2040,9 @@ void f(struct S *MUT_BORROW s, struct S *MUT_BORROW t) {
 }
 ```
 
-Handling: TRACK. Copying one field aliases exactly that field, with the ordinary rules for its role. `x` receives the loans of `s->q` only. A struct-typed field such as `in` is a whole-struct copy of that subtree only (BC-EXPR-012), so `t->in.r` receives the loans of `s->in` and of nothing else in `*s`. Copying `s->o` would be a move out of a place under a dereference (BC-OWN-009).
+Handling: TRACK. Copying one field aliases exactly that field, with the ordinary rules for its role. `x` receives the loans of `s->q` only. A struct-typed field such as `in` uses recursive field-by-field transfer within that subtree (BC-EXPR-012). Thus `t->in.r` receives the loans of `s->in.r` only. Copying `s->o` would be a move out of a place under a dereference (BC-OWN-009).
 
-### BC-EXPR-020 Collapsed loans and mixed roles
+### BC-EXPR-020 Field loans and mixed roles
 
 Clause: 6.5.17.2
 
@@ -1988,7 +2056,7 @@ void f(void) {
 }
 ```
 
-Handling: REJECT, as a known false positive. The copy gives `b.m` the union of the loans of `a.q` and `a.m`, so `b.m` may hold the shared loan on `x`, and a write through it is a write through a possible shared loan. An optional refinement collapses loans only among fields with the same role. That would accept this example and stay sound.
+Handling: ACCEPT. Copy the shared loans of `a.q` into `b.q` and move the mutable state of `a.m` into `b.m`. The source `a.m` becomes unavailable. The write through `b.m` has exclusive permission on `y`. The shared loan on `x` remains confined to the corresponding shared field. Keep per-field state even when fields have the same role. Conservative joins remain necessary where indices, aliases or contract flows cannot distinguish targets (BC-OWN-011, BC-LOAN-028).
 
 ### BC-EXPR-021 Source after a struct copy
 
@@ -2022,7 +2090,7 @@ void f(void) {
 }
 ```
 
-Handling: TRACK. After the copy, `s.a` and `s.b` are separate places again. The strong store `s.a = &g` replaces the collapsed loans in `s.a`, so the read of `*s.a` is accepted. `s.b` still holds the collapsed loan on `x`, so the read of `*s.b` must be rejected.
+Handling: ACCEPT. The copy transfers `t.a` into `s.a` and `t.b` into `s.b`, with separate loan sets. The strong store `s.a = &g` replaces its loan on `x`. Both later reads use loans on `g`. Neither destination field retains a loan on `x` at those reads.
 
 ### BC-EXPR-023 Struct values through temporaries and calls
 
@@ -2038,7 +2106,9 @@ void f(void) {
 }
 ```
 
-Handling: REJECT the example because the conservative collapsed loan set includes `x`. Aggregate `?:` and comma values must also transfer every OWNER and MUT_BORROW subobject from the evaluated source. A call result or other discarded aggregate carrying owners needs the same leak check as an owner pointer result. A value carrier can hold those obligations without claiming that every struct rvalue has a C temporary lifetime. Where 6.2.4p8 supplies a language temporary, BC-LIFE-010 ends it at the full-expression boundary.
+Handling: ACCEPT the example when callers use the checked body's inferred field mapping. `pass` transfers `p.a` to the result's `a` and `p.b` to its `b`. Thus `r.a` carries the loan on `g`, and `r.b` carries the loan on `x`. The later read of `r.a` is valid. Reading `r.b` after `x` ends would be rejected. A caller with only a broader contract must conservatively join every field flow that contract permits.
+
+Aggregate `?:` and comma values must transfer each pointer-bearing subobject from the evaluated source. OWNER and MUT_BORROW state moves, while BORROW loans copy to corresponding fields. A call result or other discarded aggregate carrying owners needs the same leak check as an owner pointer result. A value carrier can hold those obligations without claiming that every struct rvalue has a C temporary lifetime. Where 6.2.4p8 supplies a language temporary, BC-LIFE-010 ends it at the full-expression boundary.
 
 ## 7. Control flow
 
@@ -2071,7 +2141,7 @@ Clause: 7.21p4, J.2(147)
 int f(int c) { switch (c) { case 0: return 0; } unreachable(); }
 ```
 
-Handling: TRACK `unreachable()` and `__builtin_unreachable()` as the end of a path, like a noreturn call. Checks before the call still apply.
+Handling: ASSUME that execution never reaches an explicit `unreachable()` or `__builtin_unreachable()` assertion. Support these assertions without requiring a reachability proof. Their conditions can depend on values outside the analysis. Model the assertion as a path end while preserving all checks before it. The temporal guarantee requires that assertion to hold, including where the compiler uses it to optimize surrounding code. This is an explicit trust escape rather than a proof of reachability. Record its use with the other assumptions under BC-TOOL-013.
 
 ### BC-FLOW-004 Loops made with goto and irreducible control flow
 
@@ -2174,7 +2244,7 @@ void g(int *BORROW *MUT_BORROW pp) { (*pp)++; }
 Handling: TRACK each ordered evaluation event with Start and Mid points. Start records uses and Mid records the operation's effects after those uses. Give separate ordered events to successive declarators within one declaration (6.8.1p3). Preserve empty-block, label and branch edges even when no ordinary statement event exists. An AST-node identity and its evaluation context prevent duplicate events when CFG and type traversal meet. Assignment stores occur after operand evaluation. Calls can need separate argument, callee-entry, callee-exit and result events for conditional summaries. Two points are the common event unit. Calls and other compound expressions can need more events. Test `setAllAlwaysAdd()` and target CFG shapes before relying on them.
 
 - `free(p)` uses `p` at Start and invalidates loans on `*p` at Mid, so the call does not conflict with its own use.
-- `realloc(q, 16)` uses `q` before the call. Its recognized null-test branch applies different state transitions. Success replaces the allocation and invalidates the old loan in `b`. Failure keeps the old owner and its loans. The later read of `*b` on success must be rejected.
+- `realloc(q, 16)` is rejected under BC-LIB-006's consuming policy. The null test in the example does not change that restriction. A supported custom consuming replacement checks the input use before its effects and makes old-allocation aliases unusable afterward. Event timing alone cannot establish that every allocation obligation was discharged.
 - `(*pp)++` reads `*pp` at Start and writes it at Mid.
 
 Lifetime-end elements and scope ends have only effects, at their Mid point.
@@ -2199,6 +2269,10 @@ void f(void) { int x = 0; int *BORROW b = &x; drop(b); int v = *b; }
 
 The call `drop(b)` must be rejected.
 
+Ordinary calls and returns require fully initialized, usable pointer-bearing state in the exposed object. Null is valid where the contract permits it. Reject passing or returning a partially initialized or partially moved object, including through a pointer. A borrowed input must regain valid state before re-exposure. Intermediate partial state remains local to a checked body.
+
+General partial-initialization and partial-destruction contracts are outside the initial model. Fresh allocation results, simple output slots and final raw storage release use narrow primitive rules under BC-LIFE-020, BC-RET-014, BC-RET-015 and BC-LIB-005. Scalar initialization remains outside scope.
+
 ### BC-CALL-002 Call to a function without a body or summary
 
 Clause: 6.7.7.4p5, 6.9.1p5
@@ -2219,7 +2293,7 @@ void (*fp)(int *OWNER) = take;
 fp(p);
 ```
 
-Handling: REJECT every call through a function pointer in checked code, even when its type carries roles. Roles alone do not establish bounds, effects, noreturn or execution properties. Storing an address remains allowed under BC-CALL-004. A summarized synchronous callback is a separate trusted call mechanism with explicit target and contract checks. General indirect-call support requires complete target contracts and is outside the minimal plan.
+Handling: REJECT every call through a function pointer in checked code, even when its type carries roles. Parameter roles alone do not establish lifetime flows, effects, retention, output guarantees or execution properties. Storing an address remains allowed under BC-CALL-004. Callback invocation through a summary is also deferred. Revisit complete callable function-pointer contracts and compatibility checks as described in the plan's deferred callback section.
 
 ### BC-CALL-004 Function address as a value
 
@@ -2231,7 +2305,7 @@ qsort(v, n, sizeof *v, cmp);
 void (*fp)(void) = f;
 ```
 
-Handling: ACCEPT storing or copying a function address as an inert value while BC-CALL-003 rejects indirect calls. Passing that address to a callee requires a callback contract. Apply this gate recursively to function pointers inside aggregates, returned values and variadic arguments. The callback contract must identify supported targets, argument roles, effects, retained state and when invocation occurs. The minimal supported run mode is synchronous. Reject unknown timing and the forbidden `ASYNC`, `EXIT_TIME`, `CONCURRENT` and `CONTEXT_SWITCH` modes. A trusted contract cannot silently omit callback behavior. Reject the pass until the summary and target checks exist.
+Handling: ACCEPT storing or copying a function address as an inert value while BC-CALL-003 rejects indirect calls. Reject a call that invokes or retains a function-pointer argument in the initial model. Apply this restriction recursively through aggregate and variadic arguments. A checked direct callee may receive an inert address if its body satisfies the same restrictions. A bodiless callee needs a complete contract establishing no invocation or retention. Unknown callback behavior rejects. Keep `qsort` and other callback-invoking APIs deferred even when the callback is a direct function designator. A future callable function-pointer contract must specify parameter and result roles, lifetime flows, global effects, retention, output guarantees, noreturn and execution properties. Enforce that contract at assignments and conversions.
 
 ### BC-CALL-005 Casts between function types
 
@@ -2242,7 +2316,7 @@ void (*fp)(int *OWNER) = (void (*)(int *OWNER))borrow_only;
 void *v = (void *)f;
 ```
 
-Handling: REJECT explicit or implicit conversions that change a function pointer's C type, and conversions between function and object pointers. A compatible function-address assignment does not authorize a call or satisfy a callback contract. Keep the full callback check at the receiving summarized call. This avoids adding a function-pointer target analysis while all general indirect calls remain rejected.
+Handling: REJECT explicit or implicit conversions that change a function pointer's C type, and conversions between function and object pointers. A compatible function-address assignment does not authorize invocation or retention. Apply BC-CALL-003 and BC-CALL-004 to every use. Callable function-pointer contract compatibility remains deferred.
 
 ### BC-CALL-006 Variadic function definitions
 
@@ -2456,7 +2530,9 @@ int *BORROW fx(struct S *BORROW s LIFETIME_BOUND(return)) { return &s->x; }
 int *BORROW fp(struct S *BORROW s LIFETIME_BOUND(return)) { return s->p; }
 ```
 
-Handling: TRACK `fx` as a loan on the field `x` of the object behind `s`, bounded by the argument. TRACK `fp` as a copy of the borrow stored in the field. That borrow lives at least as long as the struct that holds it, so the bound on `s` is sound. A move of an OWNER field out of `*s` falls under BC-OWN-009.
+Handling: TRACK `fx` as a loan on the field storage `s->x`. TRACK `fp` as a copy of the borrow value stored in `s->p`, including that value's referent dependencies. Borrowing an aggregate does not imply that its field referents live as long as its storage.
+
+At the call boundary, validate reachable initialized borrow fields for the access and escape interval required by the contract. Propagate their actual dependencies to results and retained targets. Extend this validation through nested aggregates and pointer levels with a finite conservative closure. Uninitialized fields remain subject to definite assignment and require an explicit output contract when initialization is intended. Reject calls whose field dependencies cannot be established. A move of an OWNER field out of `*s` follows BC-OWN-009.
 
 ### BC-RET-008 Moving an owner while it is borrowed
 
@@ -2517,7 +2593,7 @@ struct S { int *BORROW p; int *OWNER o; };
 struct S mk(void) { int x = 0; struct S s = { &x, malloc(4) }; return s; }
 ```
 
-Handling: TRACK a returned struct as a whole-struct copy (BC-EXPR-012). Its loans are collapsed, so every BORROW field of the result carries the loans of all its pointer fields, and each loan needs a static or lifetime-bound source. `mk` must be rejected for `p`. OWNER fields move to the caller one by one, and the caller must drop each of them.
+Handling: TRACK a returned struct by recursive field-by-field transfer (BC-EXPR-012). Each BORROW field retains its own loans, and each loan needs a static or lifetime-bound source. `mk` must be rejected because its `p` field borrows local `x`. OWNER and MUT_BORROW fields move to the caller one by one. Preserve each owner's identity and destruction obligation.
 
 ### BC-RET-013 void pointer owner result
 
@@ -2540,7 +2616,11 @@ void f(void) { int *OWNER p = NULL; make(&p); free(p); }
 void g(void) { int *OWNER p = malloc(4); make(&p); free(p); }
 ```
 
-Handling: TRACK a store through an owner out-parameter as a move of ownership into the caller's place. The callee cannot see the old value, so the contract requires that `*out` holds no live owner on entry. The caller must pass an empty place, which is a null or moved-from owner. ACCEPT `f`. REJECT `g`, because the old object in `p` leaks.
+Handling: TRACK `make` as an output-only operation. It stores an owner into the caller's exact slot without reading the incoming pointer value. Require no live owner obligation in that slot on entry. A null, moved or uninitialized slot is empty for this purpose.
+
+The output exception permits a moved or uninitialized slot only when the callee establishes valid state before any read and on every normal return. ACCEPT `f`. REJECT `g`, because `make` overwrites the live owner in `p`.
+
+The type `int *OWNER *MUT_BORROW` alone does not establish output-only behavior. A checked in/out operation may read a valid incoming owner, move or destroy it, and restore the slot before returning access. Infer its input requirements from the body or use a complete external contract. Apply the restoration rule of BC-OWN-009 and unconditional output guarantees of BC-RET-015.
 
 ### BC-RET-015 Out-parameter not written on every path
 
@@ -2551,7 +2631,7 @@ void maybe(int *OWNER *MUT_BORROW out, int c) { if (c) *out = malloc(4); }
 void f(int c) { int *OWNER p; maybe(&p, c); free(p); }
 ```
 
-Handling: TRACK whether a callee writes each out-parameter on every path, as part of its contract. If it may skip the write, the caller's place keeps its old state. `f` passes an uninit `p` and must be rejected through BC-LIFE-012. With `int *OWNER p = NULL;` it is safe.
+Handling: TRACK whether a callee initializes each out-parameter on every normal return. Only an unconditional guarantee establishes definite initialization. For a possible write, join the incoming state with every permitted written state, including their loans and ownership obligations. Preserve possible uninitialized or moved state. A status-code test does not refine output initialization in the initial model. `f` passes an uninitialized `p` and must be rejected through BC-LIFE-012. With `int *OWNER p = NULL;` it is safe when every permitted write supplies a valid owner or null. Reject an external contract whose output alternatives cannot be represented safely.
 
 ### BC-RET-016 Taking an owner out of an out-parameter
 
@@ -2561,7 +2641,7 @@ Clause: 6.5.3.4p4
 int *OWNER take(int *OWNER *MUT_BORROW slot) { return *slot; }
 ```
 
-Handling: REJECT through BC-OWN-009, unless a swap or replace summary does it. A plain read of `*slot` leaves two owners of one object.
+Handling: REJECT through BC-OWN-009. The return moves the owner from `*slot`, so the caller-visible slot remains moved when access resumes. The pointer bytes that remain in `*slot` do not make a second owner. A checked swap or replace can move the old owner into a local, restore `*slot` to a valid owner or null, and return the local. Apply the full-state rule for call and return boundaries (BC-CALL-001). No general partial-state contract is supported.
 
 ### BC-RET-017 Borrow out-parameter
 
@@ -3106,7 +3186,7 @@ free(p);
 free(NULL);
 ```
 
-Handling: TRACK `free` as a drop of an owner of the `malloc` class. A null argument is valid and drops nothing.
+Handling: TRACK `free` as a primitive storage release for a compatible owner. A null argument drops nothing. Before a non-null release, require that every nested ownership obligation has been moved out or destroyed and that no surviving usable loan conflicts with release. Uninitialized or moved fields need not be read or restored merely to release the storage. This narrow primitive rule supports local construction cleanup and the final release inside a checked destroy body. Ordinary calls still reject partial object state under BC-CALL-001. Apply the registered destroy restriction of BC-OWN-022 and retained-type checks of BC-OWN-023.
 
 ### BC-LIB-006 realloc
 
@@ -3121,7 +3201,7 @@ int v = *first;
 p = realloc(p, 16);
 ```
 
-Handling: TRACK `realloc` with explicit success and failure transitions. Reject every call with an owner argument until the recognized result-null branch exists. This includes a separate destination such as `t`, as well as `p = realloc(p, n)`. On success, invalidate old allocation loans, move the old owner and create one replacement owner. Transfer nested state for complete preserved elements. On failure, return null and keep the old allocation, owner and loans unchanged. Do not join these paths by pretending the old owner was unconditionally moved or dropped. An unknown result can retain both alternatives conservatively until the branch. `realloc(NULL, n)` uses allocation semantics. For owner-bearing elements, require old and new sizes to be known whole-element extents and reject a possible truncated owner. Growth must preserve the prefix and initialize only the new tail as described in BC-LIFE-021. Reject when those state distinctions are unavailable.
+Handling: REJECT raw `realloc` on a possibly non-null owner under the current unconditional consuming policy. C preserves the old allocation on failure. Consuming its owner without a replacement would hide a leak, and strict leak checking permits no such exception. This applies to separate and in-place result destinations. A later null test does not restore a consumed owner in this policy. A known null input uses ordinary allocation semantics. Custom allocation replacements may declare an unconditional consuming effect when every normal return discharges or transfers the old allocation's obligations. Check the body or trust its complete external contract. Such an effect makes the input owner unavailable and prevents later use through old-allocation aliases. Preserved nested ownership and initialization must transfer explicitly, and truncated obligations must be discharged. A declaration cannot override standard `realloc`'s failure behavior through a conflicting summary.
 
 ### BC-LIB-007 realloc with size zero
 
@@ -3156,7 +3236,13 @@ memcpy(d, s, sizeof *d);
 memmove(&a[1], &a[0], 3 * sizeof a[0]);
 ```
 
-Handling: TRACK original pointee types, resolved roles, retained origins and the size before `void *` conversion. Pointer-free copies are source reads and destination writes. Pointer-bearing copies require matching types and roles, a known whole-element count and provably disjoint source and destination footprints. Apply recursive role transfer to scalar pointer elements and aggregate subobjects. Reject overlapping pointer-bearing `memmove` until overlapping move semantics exist. Pointer-free `memmove` permits overlap with a summary-local read/write access that does not manufacture two incompatible caller loans. Reject unknown lengths, partial elements and pointer-bearing `memccpy`. Check overwritten destination owners before transferring source obligations. Never erase an obligation through a weak update or unknown range. Copying uninitialized pointer representations can be legal C byte copying. The minimal ownership model deliberately rejects it until it can preserve that state without creating a usable pointer. Flexible-array records need a distinct byte-range rule. Reject their pointer-bearing copies until layout, overwritten tail state and preserved owners are accounted for. A struct assignment's omitted-tail rule must not be applied blindly to `memcpy`.
+Handling: TRACK original pointee types, resolved roles, retained origins and the size before `void *` conversion. Pointer-free copies are source reads and destination writes. Pointer-bearing copies require matching types and roles, a known whole-element count and provably disjoint source and destination footprints. Use a dedicated primitive transition that checks the caller's pre-conversion authority. Require source-transfer authority for OWNER and MUT_BORROW components, destination-write authority, exact exclusive slots and discharged overwrite obligations.
+
+Transfer corresponding components recursively. OWNER and MUT_BORROW state moves despite unchanged source bytes, while BORROW state copies field by field. Ordinary shared source parameters cannot supply this exclusive transfer authority. Preserve embedded pointers' original referents, including addresses of source fields. Never erase an obligation through a weak update or unknown range.
+
+Reject overlapping pointer-bearing `memmove` until overlapping move semantics exist. Pointer-free `memmove` permits overlap with a summary-local read/write transition that creates no incompatible caller loans. Reject unknown lengths, partial elements and pointer-bearing `memccpy`. Copying uninitialized pointer representations can be legal C byte copying. The minimal ownership model deliberately rejects it until that state can be preserved without creating a usable pointer.
+
+Flexible-array records need a distinct byte-range rule. Reject their pointer-bearing copies until layout, overwritten tail state and preserved owners are accounted for. A struct assignment's omitted-tail rule must not be applied blindly to `memcpy`.
 
 ### BC-LIB-010 memset and memset_explicit
 
@@ -3313,7 +3399,7 @@ static int cmp(const void *BORROW a, const void *BORROW b) { g_arr[0] = 0; retur
 void f(int *MUT_BORROW v, size_t n) { g_arr = v; qsort(v, n, sizeof *v, cmp); }
 ```
 
-Handling: REJECT until a callback summary and effect checks exist. The minimal support handles pointer-free element types with a known `sizeof(element)` and direct comparator designators. Require shared element parameters and reject callback writes, drops, reentrant access or forbidden execution properties that conflict with the operation's live resources. Check global effects as well as direct parameter accesses. Do not accept `qsort` permutations of OWNER or MUT_BORROW elements without a separate ownership-preserving permutation model. Keep pointer-bearing elements rejected in the minimal implementation. A bsearch result is a loan on the searched array with the caller's permitted access. A known zero element count performs no comparisons or rearrangement, but evaluated pointer arguments remain uses. Array bounds and the `nmemb * size` extent are external spatial obligations.
+Handling: REJECT `qsort`, `bsearch` and callback-invoking variants in the initial model. This restriction also applies to pointer-free elements, direct comparator designators and zero element counts. Revisit them after callable function-pointer contracts and invocation effects exist (BC-CALL-003, BC-CALL-004). Future support must check comparator effects against library-held permissions, repeated invocation and reentrancy. It also needs explicit element-movement rules and the bsearch result loan. Reject `qsort` permutations of OWNER or MUT_BORROW elements until an ownership-preserving permutation model exists. General array bounds remain external spatial obligations.
 
 ### BC-LIB-023 assert
 
@@ -3432,4 +3518,4 @@ void f(char *BORROW text) {
 }
 ```
 
-Handling: TRACK each supported summary as explicit preconditions, possible transitions and postconditions. The example needs a source-to-end loan and a no-destination-write query form. A fixed parameter role alone cannot express every library contract. Support inherited result roles, named alias sources, nullable modes, retained loans, source-pointer self-flows and separate may-write and must-write outputs where an accepted API requires them. Ordinary evaluated arguments remain uses even in a query or failure path. Datalog instantiates and checks transitions from call, type, literal and recognized branch facts. The extractor must not decide summary conditions or emit a semantic success fact from an unknown runtime result. If the required alternatives are not expressible, reject the call. Do not generalize the limited null-test and constant support into a scalar solver.
+Handling: TRACK each supported summary as explicit preconditions, possible transitions and postconditions. The example needs a source-to-end loan and a no-destination-write query form. A fixed parameter role alone cannot express every library contract. Support inherited result roles, named alias sources, nullable modes, retained loans, source-pointer self-flows and separate may-write and must-write outputs where an accepted API requires them. Ordinary evaluated arguments remain uses even in a query or failure path. Datalog instantiates and checks transitions from call, type and supported constant facts. Preserve every unknown runtime alternative. Output initialization needs an unconditional normal-return guarantee under BC-RET-015. Status-code tests do not refine output initialization in the initial model. The extractor must not decide summary conditions or emit a semantic success fact from an unknown runtime result. If the required alternatives are not expressible, reject the call. Do not generalize the limited null-test and constant support into a scalar solver.
