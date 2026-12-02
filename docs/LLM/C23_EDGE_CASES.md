@@ -1,6 +1,6 @@
 # C edge cases for bchk
 
-This document lists the C constructs and situations that bchk must handle to prove temporal memory safety. Each entry gives the expected handling. bchk supports every C standard, from C89 to C23. The source is the N3220 working draft of ISO/IEC 9899:2024, and clause numbers refer to that draft. C is strongly backward compatible, so most entries apply to every standard. Entries for constructs that differ between standards say so. Some entries cover Clang extensions that Clang accepts in C mode, because bchk sees them in the AST.
+bchk must handle these C constructs and situations to prove temporal memory safety under BC-TOOL-013. The target is C89 through C23, including matching GNU dialects. Each entry gives the expected handling. Clause numbers refer to the N3220 working draft of ISO/IEC 9899:2024 unless an edition is named. Annex M describes earlier language changes but does not replace the earlier standards. Edition-specific rules need their own references and tests. Some entries cover Clang extensions because bchk sees them in the AST.
 
 The list does not mark the entries the extractor already handles. Use it as a checklist when reviewing the model for completeness and as a source for test cases. Each entry can become one test or a small group of tests.
 
@@ -20,7 +20,9 @@ The handling statement starts with one of these words:
 
 Some entries give two options, for example "TRACK, or REJECT until modelled". The first option is the full design. The second is a sound interim choice.
 
-The examples use the annotations from `headers/borrowck.h`. They omit `#include` lines when the headers are obvious.
+The examples use the annotations from `headers/borrowck.h`. They omit `#include` lines when the headers are obvious. Handling describes the target model. A sound interim rejection remains in force until its stated facts and rules exist. An ACCEPT statement is conditional on the selected language mode accepting the syntax.
+
+The extractor records syntax, identity, types, raw annotations, evaluation structure and CFG facts. Datalog derives containment, roles, overlap, ownership transitions, loans, contract effects and errors. An instruction to reject or track a construct describes that combined behavior. It does not authorize a semantic check in the extractor. The host must also refuse verification after a front-end, extraction or solver failure.
 
 ## 1. Tool boundary
 
@@ -34,7 +36,7 @@ void h(int *OWNER p) { g(p); }
 int g(q) int *OWNER q; { free(q); return 0; }
 ```
 
-Handling: ACCEPT every C standard that Clang supports. Use the mode the build passes. Do not force C23. Constructs that differ between standards get their own entries: unprototyped functions (BC-CALL-013), K&R definitions (BC-CALL-014), implicit declarations (BC-DECL-029) and the role syntax (BC-DECL-036). In C23, `int g();` means `int g(void)`, so the example is a constraint violation there and Clang rejects it through BC-TOOL-002.
+Handling: ACCEPT supported Clang modes from C89 through C23 and their GNU dialects. Use the build's mode without rewriting `-std`. Emit language-mode facts from Clang's language options. One normalized model can represent mode-specific declarations and calls. Constructs that differ between standards have their own entries: unprototyped functions (BC-CALL-013), K&R definitions (BC-CALL-014), implicit declarations (BC-DECL-029) and role syntax (BC-DECL-036). In C23, `int g();` means `int g(void)`, so Clang rejects this example through BC-TOOL-002. Reject freestanding or implementation-specific entry modes until an entry and termination profile exists. Library availability uses a separate profile (BC-LIB-001).
 
 ### BC-TOOL-002 Clang errors
 
@@ -48,18 +50,18 @@ L:      a[0] = 0; }
 }
 ```
 
-Handling: REJECT when `tool.run` returns nonzero or the diagnostics engine reports any error. Skip extraction of declarations where `isInvalidDecl()` is true. Clang can recover from an error and still build an AST, so the extractor must not run on it.
+Handling: REJECT when `tool.run` returns nonzero or the diagnostics engine reports any error. An AST produced during error recovery cannot support verification. Skip invalid declarations and mark the fact set incomplete. A failed CFG build, unsupported node, failed solver run or incomplete cross-file check also prevents verification. Suppressing a safety diagnostic with `-bchk-disable` must leave the result unverified.
 
 ### BC-TOOL-003 Warnings for constraint violations
 
-Clause: 6.3.2.3p5, 6.5.5p3, 6.2.7p2
+Clause: 6.3.2.3p5 and p6, 6.5.5p3, 6.2.7p2
 
 ```c
 int *OWNER p = 4096;
 long v = p;
 ```
 
-Handling: REJECT. Promote these warnings to errors: `-Wint-conversion`, `-Wint-to-pointer-cast`, `-Wincompatible-pointer-types`, `-Wincompatible-function-pointer-types` and `-Wreturn-type`. Do not promote `-Wimplicit-function-declaration` or `-Wstrict-prototypes`, because older standards allow those constructs and bchk handles them in the AST (BC-DECL-029, BC-CALL-013, BC-CALL-014). The AST checks in BC-EXPR-010 give a second guard.
+Handling: REJECT. Promote these warnings to errors: `-Wint-conversion`, `-Wint-to-pointer-cast`, `-Wincompatible-pointer-types`, `-Wincompatible-function-pointer-types` and `-Wreturn-type`. Do not replace this list with blanket `-Werror` or `-pedantic-errors`. Older modes permit constructs that those policies can diagnose. Keep mode-specific Clang errors. In C89/C90, implicit declarations use BC-DECL-029. Prototype checks use BC-CALL-013 and BC-CALL-014. Append required promotions after build flags and reject `-w` or pragmas that defeat them. The AST checks in BC-EXPR-010 give a second guard.
 
 ### BC-TOOL-004 Unmodelled syntax nodes
 
@@ -69,7 +71,7 @@ Clause: 4p2, 5.1.1.3
 int f(int *BORROW p) { return ({ int t = *p; t; }); }
 ```
 
-Handling: REJECT any `Stmt` class, `Expr` class, `CastKind`, builtin ID, `Decl` kind, attribute kind, `Type` class or CFG element kind that the extractor does not model explicitly. bchk accepts a program when no error fact exists, so a silent skip in the decoder is a silent accept. The decoder must be default-deny. The modelled CFG element kinds are `CFGStmt`, `CFGLifetimeEnds`, `CFGScopeBegin`, `CFGScopeEnd` and `CFGLoopExit`. Every other kind, including `CFGCleanupFunction`, is rejected. Type classes such as `AutoType`, `TypeOfType`, `TypeOfExprType` and `BitIntType` are modelled through BC-DECL-037. Promote `-Wunknown-attributes` and `-Wignored-attributes` to errors, because Clang drops an attribute it does not know, and the dropped attribute never reaches this check.
+Handling: REJECT any `Stmt` class, `Expr` class, `CastKind`, builtin ID, `Decl` kind, attribute kind, `Type` class or CFG element kind that the extractor does not model explicitly. bchk accepts a program when no error fact exists, so a silent skip in the decoder is a silent accept. The decoder must be default-deny. The modelled CFG element kinds are `CFGStmt`, `CFGLifetimeEnds`, `CFGScopeBegin`, `CFGScopeEnd` and `CFGLoopExit`. Every other kind, including `CFGCleanupFunction`, is rejected. Type classes such as `AutoType`, `TypeOfType` and `TypeOfExprType` use BC-DECL-037. Scalar type coverage uses BC-DECL-016. Emit an unsupported-kind or extraction-failure fact and derive its error in datalog. A decoder failure must never disappear while changing the schema. Promote `-Wunknown-attributes` and `-Wignored-attributes` to errors, because dropped attributes cannot reach an AST check. Compiler-specific node and CFG behavior needs a target-version test before it leaves default-deny.
 
 ### BC-TOOL-005 Conditional compilation on the tool macro
 
@@ -83,7 +85,7 @@ Clause: 6.10.2p4
 #endif
 ```
 
-Handling: ASSUME that the checked translation unit is the shipped one, preprocessed with the production flags plus `-DBCHK_ANNOTATIONS`. Optionally REJECT uses of `BCHK_ANNOTATIONS` outside `headers/borrowck.h` with a `PPCallbacks` hook.
+Handling: ASSUME behavioral equivalence between the checked translation unit and the shipped one under the production flags plus the tool's annotation expansion. Enforce the detectable part with preprocessor facts: REJECT uses of `BCHK_ANNOTATIONS` outside the trusted annotation definitions in `headers/borrowck.h`. Reject user definitions or undefinitions of that macro and of `OWNER`, `BORROW`, `MUT_BORROW`, `LIFETIME_BOUND`, `GLOBALS`, `DESTROY` and `ASSUME_INIT`. This includes command-line options and forced includes. Permit the tool's own injected definition. The trusted header may change annotation attributes only. A callback check cannot prove equivalence of arbitrary alternate builds, so the remaining assumption belongs in BC-TOOL-013.
 
 ### BC-TOOL-006 User headers that redefine library names
 
@@ -94,11 +96,11 @@ Clause: 5.1.1.2 phases 1 to 4, 7.1.4
 void f(void) { int *OWNER p = malloc(4); free(p); }
 ```
 
-Handling: REJECT a macro definition in user code whose name is a summarized library function. The extractor sees the AST after expansion, so a redefined `free` changes what bchk checks.
+Handling: TRACK the expansion that Clang parses. A macro does not itself bind a summary. A call in its expansion needs the resolved callee and contract under BC-LIB-001. If expansion removes a drop, the owner remains live and the leak rule applies. REJECT a redefinition that violates the selected library profile's reserved-name rules. Permit the `#undef` used to obtain a library function's address under 7.1.4. Independently protect the annotation macros under BC-TOOL-005.
 
 ### BC-TOOL-007 Pragmas
 
-Clause: 6.10.8p1
+Clause: 6.10.8p1 and p2, 6.10.11p1, 6.11.6
 
 ```c
 #pragma weak helper
@@ -106,7 +108,7 @@ Clause: 6.10.8p1
 #pragma omp parallel for
 ```
 
-Handling: REJECT every pragma outside an allowlist. The allowlist holds the `STDC` pragmas, `once`, `pack`, and `diagnostic push` and `pop` when they do not lower an error. `weak` and `redefine_extname` change which function a call binds to. Also REJECT `-fopenmp`.
+Handling: REJECT every pragma outside an explicit target-profile allowlist. Apply the same check to `#pragma`, `_Pragma`, supported `__pragma` forms and macro-produced pragmas. The standard forms are `FP_CONTRACT`, `FENV_ACCESS`, `FENV_DEC_ROUND`, `FENV_ROUND` and `CX_LIMITED_RANGE`, with their specified arguments and edition availability. Other `STDC` forms are not implicitly allowed. Permit `once`, layout-recorded `pack`, and diagnostic push and pop that preserve required errors. Trusted implementation headers need an explicit pragma profile. Reject user attempts to acquire system-header status or inject attributes. Also reject `weak`, `redefine_extname`, unmodelled binding changes and `-fopenmp`. Emit preprocessor and layout facts. Datalog derives policy violations.
 
 ### BC-TOOL-008 Role agreement across translation units
 
@@ -125,7 +127,7 @@ In `b.c`:
 void f(int *OWNER p) { free(p); }
 ```
 
-Handling: TRACK. Emit a contract signature for every external-linkage function and external object, and for every struct type with pointer fields, tagged or untagged. A function's signature holds its resolved roles, bounds, effects and noreturn, including inferred ones (BC-CALL-015). Compare the signatures across all input files and report `err_contract_mismatch` on a difference. Match untagged structs structurally, by member order and resolved member roles, because a canonical `TagDecl` is per translation unit and two untagged structs in different files can be compatible (6.2.7p1). As an alternative, ASSUME that all annotations come from one shared header and check that every translation unit includes it.
+Handling: TRACK every external-linkage function and object with its C type and temporal contract. Compare C compatibility and composite-type rules across files, including parameter adjustment, array bounds, member types, member names and order, alignment specifiers, bit-field widths, enum values and fixed underlying types. Include target ABI and layout-affecting options. Compare resolved roles, bounds, effects, out-parameter state and noreturn separately from C types. Datalog derives `err_contract_mismatch` from incompatible declarations or uncovered body effects. An incomplete declaration can be compatible with a completed type. Canonical `TagDecl` identity is local to one translation unit. Match compatible untagged types structurally. Collect `unsequenced` and `reproducible` assertions from all declarations and check their obligations under BC-DECL-025. Omission of those assertions is not a mismatch. Missing input files or comparison evidence prevent a whole-program verification claim. Trusted external contracts still use BC-TOOL-011.
 
 ### BC-TOOL-009 Internal-linkage names in several translation units
 
@@ -161,7 +163,7 @@ In `b.c`:
 int *BORROW get(int *BORROW p) { static int z; return &z; }
 ```
 
-Handling: TRACK through BC-TOOL-008. A call can use either definition, so both must carry the same role signature. Each body is checked in its own translation unit.
+Handling: TRACK definition kind as well as the contract under BC-TOOL-008. An external-linkage inline definition can be an alternative body without being the required external definition. Check each candidate body and require a contract that covers every possible body. If the external definition is outside the checked set, require its separate trusted declaration under BC-TOOL-011. Do not infer the external contract solely from one inline body. Internal-linkage functions that are used need a definition in their translation unit. Emit declaration and definition kinds and derive these checks in datalog.
 
 ### BC-TOOL-011 Trust in contracts of external functions
 
@@ -172,7 +174,7 @@ void keep(int *BORROW p);
 void f(void) { int x = 0; keep(&x); }
 ```
 
-Handling: ASSUME. This is the single trust rule for bodiless functions. A function without a body in the checked translation units has a contract when a summary exists for it, or when a declaration outside the system headers gives a resolved role to every pointer level of its parameters and result. That contract is trusted at call sites: its roles, `LIFETIME_BOUND` targets, `GLOBALS` effects and noreturn. A missing `GLOBALS` or bound on such a declaration means none. bchk cannot check that the real body obeys it. A bodiless function with neither form of contract is rejected at its call sites (BC-CALL-002). The README must say this, and that a library linked without the same headers has no guarantee.
+Handling: ASSUME. This is the single trust rule for bodiless functions. A function without a body in the checked translation units has a contract when a summary exists for it, or when a declaration outside the system headers gives a resolved role to every pointer level of its parameters and result. The contract must cover every effect relevant to the model: roles, lifetime flows, global access, retained pointers, out-parameter preconditions and postconditions, callback targets and timing, allocation and destruction, noreturn and forbidden execution properties. Missing effects mean none. Trust therefore includes the absence of hidden handlers, threads, nonlocal jumps and later callbacks. A declaration cannot override a mandatory library summary or erase its properties (BC-LIB-001). A bodiless function with neither form of contract is rejected at its call sites (BC-CALL-002). The README must state these assumptions and the limit of checking only the supplied files.
 
 ### BC-TOOL-012 System headers
 
@@ -188,7 +190,18 @@ int main(void) {
 }
 ```
 
-Handling: ACCEPT. Apply the role, pointer-field, union, atomic and thread-storage checks only to declarations outside system headers, found with `SourceManager::isInSystemHeader`. `headers/borrowck.h` is checked like user code. Declarations in system headers take their contracts from summaries. The standard streams get built-in roles (BC-LIB-018). Bodies of inline functions in system headers are not checked, and a call to one needs a summary like any library call. A user redeclaration of a system function must agree with its summary (BC-DECL-009, BC-TOOL-008).
+Handling: ACCEPT trusted implementation headers without demanding user annotations on every declaration. Record declaration provenance and the configured implementation-header roots. `isInSystemHeader` alone does not establish trust because `-isystem` can mark user files. `headers/borrowck.h` remains checked user-model input. Take library contracts from summaries and skip unmodelled implementation inline bodies. Such a body does not count as a checked definition. A call still needs a summary. Exempting a header declaration must not exempt a user object's visible pointer-bearing fields. Reject user field access, aggregate copies and byte writes that would expose unannotated pointer state until a field contract exists. Keep `FILE` opaque under BC-LIB-019. A user redeclaration of a library function must agree with its summary and C type (BC-LIB-001).
+
+### BC-TOOL-013 Conditions of the temporal guarantee
+
+Clause: 4p2, 5.1.1.1, 5.1.2.4p5, 5.1.2.5, 6.2.4p2
+
+```c
+void external(int *BORROW p);
+void f(void) { int x = 0; external(&x); }
+```
+
+Handling: ASSUME that the deployed program uses the checked configuration, target ABI and complete external contracts. The example is safe only if `external` obeys BC-TOOL-011 and does not retain `p`. The single-threaded model assumes no hidden threads, asynchronous user handlers, unmodelled nonlocal transfers or runtime code replacement. Checked calls that could create those effects are rejected. Bounds, null checks, alignment and general scalar initialization remain outside the proof. Unrelated undefined behavior can invalidate a C execution, so the guarantee is conditional on those external obligations. This condition never assumes away dangling pointers, invalid ownership transfer or pointer initialization that the model must check. Record trusted annotations, allocator guarantees and the all-bits-zero null-pointer assumption explicitly. Do not claim that Clang defines `__STDC_ANALYZABLE__` or require Annex L as a substitute for these obligations.
 
 ## 2. Declarations and types
 
@@ -257,7 +270,7 @@ void f(void) { int x; int *a[1]; a[0] = &x; }
 void g(int *OWNER a[]);
 ```
 
-Handling: REJECT an array of pointers without a role on its element type. `int *OWNER a[4]` gives each element the owner role. A parameter of array type is adjusted to a pointer, so `int *OWNER a[]` becomes a pointer to an owner, and its outer level needs a role too (BC-DECL-005). Test the adjusted type, and check that the adjustment keeps the role on the element level.
+Handling: REJECT an array of pointers without a role on its element type. `int *OWNER a[4]` gives each element the owner role. A parameter of array type is adjusted to a pointer, so `int *OWNER a[]` becomes a pointer to an owner. The added outer level has no written role. Reject that spelling and require `int *OWNER *BORROW a` or another explicit outer role. Never inherit the element's OWNER role outward. Record written and adjusted types separately.
 
 ### BC-DECL-007 Pointer fields in structs
 
@@ -339,18 +352,18 @@ static atomic_flag fl = ATOMIC_FLAG_INIT;
 _Atomic int counter;
 ```
 
-Handling: REJECT an `AtomicType` that is a pointer or contains a pointer, wherever it is reachable: a variable, field, array element, pointee level, parameter, return type below the top level, cast, compound literal, `sizeof` or `typeof` operand, or typedef. Also REJECT `AtomicExpr` and the casts `CK_AtomicToNonAtomic` and `CK_NonAtomicToAtomic` on such types, and builtins whose names start with `__atomic_`, `__sync_` or `__c11_atomic_` when an argument points to a pointer. ACCEPT an atomic type without pointers, such as `counter`, which is inert under the single-threaded assumption. `atomic_flag` holds no pointer and is accepted. A top-level `_Atomic` on a return type is dropped by 6.7.7.4p4, so `_Atomic(int *) f(void)` returns a plain `int *`, which BC-DECL-011 checks.
+Handling: REJECT an `AtomicType` that is a pointer or contains a pointer, wherever it is reachable: a variable, field, array element, pointee level, parameter, return type below the top level, cast, compound literal, `sizeof` or `typeof` operand, or typedef. Also REJECT `AtomicExpr` and the casts `CK_AtomicToNonAtomic` and `CK_NonAtomicToAtomic` on such types, and builtins whose names start with `__atomic_`, `__sync_` or `__c11_atomic_` when an argument points to a type that is or recursively contains a pointer, including a record or array. ACCEPT an atomic type without pointers, such as `counter`, which is inert under the single-threaded assumption. `atomic_flag` holds no pointer and is accepted. A top-level `_Atomic` on a return type is dropped by 6.7.7.4p4, so `_Atomic(int *) f(void)` returns a plain `int *`, which BC-DECL-011 checks.
 
 ### BC-DECL-014 Thread storage duration
 
-Clause: 6.2.4p4, 6.7.1
+Clause: 6.2.4p4, 6.7.2p3 and p4
 
 ```c
 thread_local int *OWNER t;
 int *g(void) { return (thread_local int[]){1}; }
 ```
 
-Handling: REJECT `thread_local` and `_Thread_local` on objects and on compound literals.
+Handling: REJECT every object with thread storage duration, including `thread_local`, `_Thread_local`, GNU `__thread` and thread-storage compound literals. Check Clang's storage-duration facts, independent of spelling. The pointer-free case remains a deliberate restriction of the single-threaded model.
 
 ### BC-DECL-015 Volatile pointers
 
@@ -374,14 +387,14 @@ struct B { unsigned x : 3; };
 _BitInt(12) w;
 ```
 
-Handling: IGNORE `restrict`, `const`, `register`, enums, bit-fields and `_BitInt` for temporal facts. A translator may ignore `restrict`, so ignoring it is sound. Strip top-level qualifiers when comparing parameter types.
+Handling: IGNORE pointer-free arithmetic, enum, bit-field, `_BitInt`, complex and decimal value computation for temporal state after validating the node kind. Their operands still produce ordinary pointer uses when present. Keep `const` and other qualifier facts needed for C compatibility and read-only storage. Borrow restrictions still apply to every object. `restrict` adds C obligations that remain within BC-TOOL-013's conditions. Strip top-level qualifiers when comparing adjusted parameter types. A scalar type does not authorize an unknown builtin or bodiless call.
 
 ### BC-DECL-017 constexpr objects
 
-Clause: 6.7.1, 6.6p7
+Clause: 6.6p7, 6.7.2p16 and p17, 6.2.2p3
 
 ```c
-int *BORROW f(void) { constexpr int c = 1; return &c; }
+const int *BORROW f(void) { constexpr int c = 1; return &c; }
 ```
 
 Handling: TRACK a `constexpr` object by its storage duration, with `hasGlobalStorage()` as for other objects. A block-scope `constexpr` object without `static` is automatic, so the example returns a dangling pointer and must be rejected. A `static constexpr` object is a static local, and a file-scope `constexpr` object is a global with internal linkage (BC-TOOL-009). Returning their addresses is accepted. Treat a `ConstantExpr` wrapper as transparent.
@@ -426,14 +439,14 @@ Handling: REJECT `free` or any drop summary on an owner whose pointee type is in
 
 ### BC-DECL-021 Flexible array members
 
-Clause: 6.7.3.2p20 to p25
+Clause: 6.7.3.2p20 to p28
 
 ```c
 struct s { size_t n; int *OWNER d[]; };
 void f(struct s *MUT_BORROW a, struct s *MUT_BORROW b) { *a = *b; }
 ```
 
-Handling: TRACK the trailing elements as one dynamic-index place over `d`, written `Array[...]` as for any dynamic index, and include them in the drop obligation of the base object. A struct copy does not copy the flexible member, so after a copy the destination's flexible elements are uninit (BC-LIFE-016). REJECT a flexible array of pointers until this exists. Only the standard `[]` form is a flexible member: test with `isIncompleteArrayType`. A trailing `[1]` array is an ordinary array for struct copies and drops. A trailing `[0]` array (a Clang extension) of pointers is rejected.
+Handling: TRACK the trailing elements with dynamic-index places and preserve their drop obligations. A struct assignment copies the fixed part. It does not transfer the source flexible elements. Under 6.7.3.2p28, destination flexible elements within the first `sizeof(struct)` bytes can become indeterminate. Elements beyond that range retain their old state. Never erase a live nested owner by marking the whole tail uninit. A fresh destination tail starts uninit. Require layout and extent facts sufficient for these distinctions, or REJECT the operation. Keep pointer-bearing flexible arrays rejected until their element state and drop obligations exist. Only `[]` is a standard flexible member. A trailing `[1]` is an ordinary array. Reject the trailing `[0]` extension when its element type recursively contains a pointer.
 
 ### BC-DECL-022 Variable length arrays
 
@@ -459,7 +472,7 @@ void g(int *OWNER p) { (void)(char (*)[take(p)])0; free(p); }
 void h(int *OWNER p) { int (*vp)[(free(p), 1)]; free(p); }
 ```
 
-Handling: REJECT a non-constant size expression that contains a call, an assignment, an increment or another side effect. Check every place a variably modified type can appear: declarations, typedefs, casts, `sizeof`, `typeof`, compound literals and parameters. Walk the whole type of each one. Plain reads are allowed, but every read in an evaluated size expression still produces a use event, so a dangling or unassigned pointer read there is rejected (BC-LIFE-012, BC-LIFE-013):
+Handling: REJECT a non-constant size expression that can be evaluated and contains a call, an assignment, an increment or another side effect. Check every place a variably modified type can appear: declarations, typedefs, casts, `sizeof`, `typeof`, compound literals and parameters. Walk the whole type of each one. Plain reads are allowed, but every read in an evaluated size expression still produces a use event, so a dangling or unassigned pointer read there is rejected (BC-LIFE-012, BC-LIFE-013):
 
 ```c
 void f(void) {
@@ -469,7 +482,7 @@ void f(void) {
 }
 ```
 
-Emit these events at the Start point of the declaration, cast, `sizeof` or `typeof` element. Clang's CFG does not add a bound embedded in another type, such as `int (*p)[x]`, as an element, so the extractor must walk the type itself. Treat a size expression whose evaluation is unspecified as evaluated. `alignof` never evaluates its operand (BC-EXPR-004).
+Emit these events where the size expression can execute, including definition-entry parameter bounds and embedded type names. A prototype-scope bound creates no runtime event. Do not evaluate a bound merely because it appears inside an unevaluated operand. Where the standard leaves evaluation unspecified, require both alternatives to be safe or conservatively reject a pointer-sensitive case. `sizeof` evaluates its operand for a variable length array type. `typeof` evaluates its operand for a variably modified type. `alignof` never evaluates its operand (BC-EXPR-004). Match each bound to one event identity so a type walk cannot duplicate a CFG event.
 
 ### BC-DECL-024 Implementation-defined attributes
 
@@ -488,11 +501,11 @@ Handling: REJECT every attribute outside an allowlist, checked by `attr::Kind`. 
 Clause: 6.7.13.8, J.2(83)
 
 ```c
-[[unsequenced]] void drop(int *OWNER p);
-void f(int *OWNER p) { drop(p); drop(p); }
+int *OWNER make(void) [[unsequenced]];
+void f(void) { int *OWNER a = make(); int *OWNER b = make(); free(a); free(b); }
 ```
 
-Handling: REJECT `[[unsequenced]]` and `[[reproducible]]` when the function's contract shows an observable effect: a store through a parameter, a drop or move of an owner, or any `GLOBALS` `writes`, `drops` or `returns` effect, declared or inferred. A false assertion lets the compiler merge or reorder calls that free memory. ACCEPT them on functions that only read through their parameters, such as the standard's own examples with pointer parameters (6.7.13.8.3). Check attributes on function types and typedefs too. Clang versions that do not model these attributes drop them with a warning, so BC-TOOL-004 must turn `-Wunknown-attributes` into an error. Until the Clang in use records them in the AST, the warning rejects them in every case.
+Handling: TRACK these as distinct function-type assertions. `reproducible` requires effectlessness and idempotence. `unsequenced` also requires statelessness and independence (6.7.13.8.1p5 to p9). Checking only `GLOBALS` writes is insufficient. Include allocation, destruction, retained state and indirect access to errno, locale, conversion state, floating-point state and streams. The minimal implementation rejects an assertion it cannot prove. A conservative supported subset may allow only stateless parameter reads with no allocation, move, drop, observable write or mutable hidden state. This deliberately rejects some valid attributed functions. Collect assertions from every declaration and type use, then check each possible body in datalog. Dropping an attribute on a compatible declaration is allowed. Do not require equal assertion flags across files. Reject a dropped or unknown attribute diagnostic under BC-TOOL-004.
 
 ### BC-DECL-026 Attributes and declarations with no temporal effect
 
@@ -536,7 +549,7 @@ Handling: TRACK. Emit the same facts as for a file-scope declaration: roles, the
 
 ### BC-DECL-029 Implicit function declaration
 
-Clause: 6.5.3.3p2
+Clause: 6.5.3.3, Annex M.5 (implicit declarations were removed after C90)
 
 ```c
 void f(int *OWNER p) { undeclared(p); }
@@ -555,7 +568,7 @@ int *OWNER g;
 extern int *OWNER g;
 ```
 
-Handling: TRACK one place and one `global_var` fact for all declarations of `g`.
+Handling: TRACK one place and one `global_var` fact for all declarations of `g`. Record declaration and definition kinds separately. A compatible eligible tentative definition receives default initialization only if no full definition supplies its initializer. Reject an internal-linkage tentative array whose written type remains incomplete, even if Clang completes it as an extension. Preserve the written type before that completion.
 
 ### BC-DECL-031 Role inheritance across pointer levels
 
@@ -621,7 +634,7 @@ Clause: 6.7.13, Annex M
 int *OWNER p;
 ```
 
-Handling: TRACK. `OWNER`, `BORROW` and `MUT_BORROW` must expand to a type attribute (`annotate_type`, BC-DECL-024) that Clang accepts in every C mode, from C89 to C23. `[[clang::annotate_type(...)]]` uses the C23 attribute syntax, so check whether Clang accepts it in older modes and whether it warns there. If it does not, the header needs a spelling for older modes that still attaches to the pointer level. REJECT a translation unit where the role macros do not produce type attributes, because the roles would be lost silently.
+Handling: TRACK. Use `[[clang::annotate_type(...)]]` after the pointer star in each supported Clang mode and verify that its type sugar survives. Local LLVM 18 libclang probes retained an attributed pointer type in C89, C99, C11, C17, C23-preview and matching GNU modes. The GNU `__attribute__((annotate_type(...)))` spelling was unknown. `-pedantic-errors` rejects double-bracket syntax as an extension before C23. Document this diagnostic-policy limit without changing the language mode. These probes do not prove every declaration form. Require tests for nested pointers, typedefs, parameters and returns on each supported Clang version. Reject any configuration that drops the attribute.
 
 ### BC-DECL-037 Inferred and typeof types
 
@@ -633,6 +646,28 @@ void g(int *OWNER p) { __auto_type q = p; typeof(p) r = 0; typeof_unqual(p) s = 
 ```
 
 Handling: TRACK. C23 `auto` and Clang's `__auto_type` (every C mode) declare an object whose type comes from its initializer. `typeof`, `__typeof__` and `typeof_unqual` name the type of their operand. Desugar `AutoType` to its deduced type, and `TypeOfType` and `TypeOfExprType` to their operand type, before reading roles. In `f`, `q` is an owner, so `auto q = p` moves `p`, and `free(p)` is rejected as a use after move. REJECT an inferred pointer type whose roles do not survive deduction, with `err_ptr_missing_role`, because the role cannot be written in the declarator itself. Test in C89, C11 and C23.
+
+### BC-DECL-038 Names in annotations and summaries
+
+Clause: 6.2.1, 6.4.2.1, 6.4.3, 6.7.13
+
+```c
+struct State { int count; } state;
+GLOBALS(writes(state.count)) void update(void);
+```
+
+Handling: TRACK the complete annotation token sequence and resolved declaration chain. Parse C identifiers with the same decoded characters as Clang, including supported Unicode names. Reject truncated names, trailing tokens, malformed paths and ambiguous or missing targets. Resolve ordinary names where the annotation is visible. A function-level annotation that names a later static local uses an explicit function-body lookup and must resolve to one declaration. Shadowed names require an unambiguous representation or rejection. Parameter contracts use indices after name resolution. Summary-only pseudo-globals occupy a separate namespace and cannot acquire member paths without a declared type. Record each path as written and resolve it to a declaration chain. Datalog checks target kinds, overlap and contract coverage.
+
+### BC-DECL-039 Unnamed parameters and declaration identity
+
+Clause: 6.2.1, 6.7.7.4, 6.9.2
+
+```c
+void consume(int *OWNER, int *BORROW);
+void consume(int *OWNER item, int *BORROW view) { free(item); }
+```
+
+Handling: TRACK parameters by function identity and declaration index. A missing name is not an empty shared identity. Match redeclarations by parameter position and adjusted type. Local and static objects use canonical declaration identity within the translation unit. Distinct same-name declarations in nested blocks remain distinct. A block-scope `extern` denotes the same linked entity as its compatible visible declaration. Display names are not identity keys.
 
 ## 3. Storage duration and lifetime
 
@@ -709,7 +744,7 @@ int f(void) {
 }
 ```
 
-Handling: REJECT with `err_static_borrow_esc`. A static local has static storage duration. Classify places with `hasGlobalStorage()`, emit no lifetime end for static locals, and identify them by function and name. ACCEPT returning the address of a static local. It is a static object (BC-RET-005), and the inferred `returns` effect tracks later writes to it (BC-GLOB-014).
+Handling: TRACK canonical declaration identity and static lifetime. Emit no lifetime end for static locals. Distinct same-name static locals in different blocks remain distinct. The example must be rejected with `err_static_borrow_esc`. Returning the address of a static local is accepted, and its inferred global effects track later accesses (BC-GLOB-014).
 
 ### BC-LIFE-007 Static objects that hold pointers across calls
 
@@ -736,7 +771,7 @@ int f(int c) {
 int *BORROW g(void) { return (int[]){1, 2, 3}; }
 ```
 
-Handling: TRACK one object per compound literal for each execution of its innermost enclosing block. The body of an `if`, `else`, `while`, `do`, `for` or `switch` is a block even without braces. Emit the lifetime end only on edges that leave that block. A backward `goto` that stays inside the block reaches the same object again (6.5.3.6 EXAMPLE 9). A literal in a loop body is a new object on each iteration, because the body is entered again. A literal in a loop's controlling expression or initializer belongs to the loop statement's block, which executes once.
+Handling: TRACK one automatic object per compound literal for each execution of its innermost enclosing block. Selection and iteration statements are primary blocks under 6.8.1. Their statement bodies are secondary blocks, including brace-less bodies. A literal in a controlling expression, a `for` initializer or a `for` increment belongs to the statement's primary block. Emit lifetime ends only on edges that leave the associated block. A backward `goto` within that block reaches the same object again. Its initializer runs again at each evaluation and must obey the overwrite rule for live owners. A loop-body literal has a new object on each block entry. A prototype-scope literal creates no object and evaluates no initializer. Apply BC-LIFE-009's storage-duration exceptions before this rule.
 
 ### BC-LIFE-009 Static and file-scope compound literals
 
@@ -747,7 +782,7 @@ int *BORROW p = (int[]){2, 4};
 int *BORROW f(void) { return (static int[]){1}; }
 ```
 
-Handling: ACCEPT. Give these literals a place with static lifetime and no lifetime end. `thread_local` compound literals fall under BC-DECL-014.
+Handling: TRACK file-scope literals and literals with `static` as static storage, with no block-exit lifetime end. A block-scope `constexpr` literal is automatic and follows BC-LIFE-008. `register` also gives automatic storage. Thread-storage literals are rejected by BC-DECL-014. Reject storage-class combinations that Clang diagnoses and the unsupported `auto`, `extern` and `typedef` literal forms under 6.5.3.6p7. Storage-class specifiers in compound literals are C23 syntax.
 
 ### BC-LIFE-010 Temporary with an array member
 
@@ -760,7 +795,7 @@ int f(void) { int *BORROW p = mk().a; return *p; }
 int g(struct S s1, struct S s2, int c) { int *BORROW p = (c ? s1 : s2).a; return p[0]; }
 ```
 
-Handling: TRACK a temporary place for every struct or union rvalue: call result, `?:`, comma, assignment, and member access on a non-lvalue struct (6.5.3.4p7). A cast cannot produce a struct value, because a cast type must be scalar or void (6.5.5p2). Its lifetime ends at the end of the full expression. A decay of an array member creates a loan on the temporary. REJECT such a decay until temporaries exist.
+Handling: TRACK a value carrier for each struct rvalue used by the analysis. C gives an addressable temporary with temporary lifetime to a non-lvalue struct or union value that recursively contains an array member (6.2.4p8). Its lifetime ends with the containing full expression, and modifying it is undefined. Reject a mutable loan or direct write to that temporary. Array decay issues a loan that ends there. Call results, `?:`, comma, assignment values and non-lvalue member access must preserve their source ownership and loans. A value carrier is not automatically a C lifetime-bearing object. Full expressions include initializers outside compound literals, expression statements, controlling expressions, each `for` expression, return expressions and the implicit evaluation of variably modified declarators (6.8.1p4 and p5). Emit full-expression boundaries. Reject the decay until the temporary and its boundary are modelled.
 
 ### BC-LIFE-011 Jump past a declaration
 
@@ -773,11 +808,11 @@ switch (n) {
 }
 ```
 
-Handling: REJECT through BC-LIFE-012. The jump skips the initializer, so `p` is indeterminate when it is used.
+Handling: TRACK block-entry uninitialized state as well as reached declarations. This catches paths that enter a scope through a label and skip the initializer. The example must be rejected through BC-LIFE-012. Do not treat a syntactically present initializer as assignment on a path that bypasses it.
 
 ### BC-LIFE-012 Pointer read before it is assigned
 
-Clause: 6.2.4p6, 6.7.11p10, 7.24.3.3, J.2(11), J.2(20)
+Clause: 6.2.4p6, 6.7.11p11, 7.24.3.6, J.2(11), J.2(20)
 
 ```c
 void f(void) { int *OWNER p; free(p); }
@@ -826,7 +861,7 @@ Handling: REJECT when a function with a pointer return type, or a return type th
 
 ### BC-LIFE-016 Assign and uninit effects
 
-Clause: 6.2.4p6, 6.7.11p10
+Clause: 6.2.4p6, 6.7.11p11
 
 ```c
 void f(int c) {
@@ -841,7 +876,7 @@ void h(int c) {
 }
 ```
 
-Handling: REJECT `f` and ACCEPT `h`. An automatic declaration without an initializer is an uninit effect on its place at the Mid point of the declaration. A store, a bind or an initializer is an assign effect. A read at a Start point needs the place assigned on every incoming path. Uninit uses the moved state, so no new state is needed. A loop body and a VLA declaration create a new uninit object on each entry.
+Handling: TRACK pointer-bearing subplaces as uninitialized when their automatic object instance begins. Exclude parameters, which receive argument state on entry. A reached declaration without an initializer resets its object to uninitialized. A reached initializer or store assigns at its event point. Block-entry state must reach label and switch-entry edges that bypass a declaration. A VLA begins at its declaration. A `for` clause-1 object is not reset on each back edge. Reads require assignment on every incoming path. Moves and uninitialized state can share use-rejection rules, but dropping an aggregate must still account for each live nested owner. Use point-bearing assignment facts instead of the current point-free `var_init(place)`. Empty VLA initialization under BC-LIFE-018 follows the initial uninitialized state.
 
 ### BC-LIFE-017 Static storage starts as null
 
@@ -856,7 +891,7 @@ Handling: ACCEPT. Objects with static storage duration and no initializer are in
 
 ### BC-LIFE-018 Partial initializers
 
-Clause: 6.7.11p21
+Clause: 6.7.11p4, p11 and p20 to p22
 
 ```c
 void f(void) {
@@ -870,7 +905,7 @@ void f(void) {
 }
 ```
 
-Handling: ACCEPT. Elements and members without an explicit initializer in a brace initializer are initialized as if static, so pointer ones become null and count as assigned. An empty initializer `= {}` (C23, and a Clang extension before C23) default-initializes the whole object, so a pointer or pointer-bearing object becomes null and counts as assigned.
+Handling: ACCEPT. Elements and members without an explicit initializer in a brace initializer are initialized as if static, so pointer ones become null and count as assigned. An empty initializer `= {}` (C23, and a Clang extension before C23) default-initializes the object. Pointer subobjects become null and count as assigned. C23 also permits an empty initializer for a VLA. Its initialization assigns every element after lifetime entry. Do not let a later synthetic uninitialized effect overwrite that state.
 
 ### BC-LIFE-019 Pointer arrays filled in a loop
 
@@ -913,7 +948,7 @@ int *BORROW *OWNER b = realloc(a, 4 * sizeof *b);
 int *BORROW p = b[3];
 ```
 
-Handling: REJECT the read of `b[3]`. The part of a `realloc` result beyond the old size is indeterminate, even when the old object came from `calloc`. With `Array[...]` places, bchk cannot tell old elements from new ones, so the whole array is uninit after a growing `realloc`, unless the size is provably not larger.
+Handling: TRACK growth only on the success branch of BC-LIB-006. Preserve the old prefix's initialization, loans and nested owner state, then rebase that state to the replacement allocation. Pointer-bearing bytes in the new tail are treated as uninitialized. The read of `b[3]` must be rejected. Never mark preserved owners absent merely because the array also has an uninitialized tail. If the model cannot distinguish the regions, reject growth of an owner-bearing element type. On failure, the old allocation and all its state remain unchanged.
 
 ### BC-LIFE-022 ASSUME_INIT
 
@@ -923,7 +958,7 @@ Clause: 6.7.11
 void f(void) { int *BORROW p ASSUME_INIT; int v = *p; }
 ```
 
-Handling: ASSUME. `ASSUME_INIT` (`assume_init`) marks a place as assigned without a store. It is a trusted claim, meant for memory that code outside the translation unit initializes. On a pointer, the claim also has to cover the pointee's lifetime, so the read is accepted on trust.
+Handling: ASSUME that `ASSUME_INIT` supplies valid pointer state. It is a trust escape for initialization outside the checked code. The claim covers roles, pointer provenance, live pointees, ownership uniqueness and outstanding destruction obligations. It must not erase a live owner or supply two owners for one allocation. Emit the written assertion as an input fact. Datalog applies the documented trusted transition. Record this limit in BC-TOOL-013.
 
 ## 4. Ownership and provenance
 
@@ -1076,7 +1111,7 @@ Handling: TRACK. A store is a strong update only when the destination is one con
 
 ### BC-OWN-012 Discarded owner
 
-Clause: 6.3.2.2p2, 6.5.18p2, 6.8.4p2, 6.7.13.3p4
+Clause: 6.3.2.2p1, 6.5.18p2, 6.8.4p2, 6.7.13.3p4
 
 ```c
 malloc(4);
@@ -1156,7 +1191,7 @@ void f(void) {
 }
 ```
 
-Handling: REJECT with `err_leak` for an owner of an allocated object. The object stays alive, but no pointer can drop it. For a BORROW or MUT_BORROW, the conversion is a use with no other effect.
+Handling: TRACK the conversion as a use that preserves the owner and its destruction obligation. Converting a pointer to an integer does not end the allocation or consume its owner. The example still leaks because it never drops `p`. Adding `free(p)` makes that ownership path valid. BC-EXPR-010 rejects conversion back from a non-null integer. A BORROW or MUT_BORROW conversion is also a use.
 
 ### BC-OWN-019 Pointer to bool and comparisons
 
@@ -1185,7 +1220,7 @@ int *BORROW p;
 free(c ? own : brw);
 ```
 
-Handling: TRACK the result by its destination, using the rules for a single value (BC-OWN-001, BC-OWN-006). For an OWNER destination, every arm must be an owner value or null, and the arm that runs moves. For a BORROW or MUT_BORROW destination, an owner arm issues the matching loan and a borrow arm copies its loans, and the result holds the union of the loans of both arms. A BORROW arm cannot feed a MUT_BORROW destination. A null arm adds no loan. In the example, `free(c ? own : brw)` must be rejected, because `brw` is a borrow arm for an OWNER destination. `int *BORROW r = c ? own : brw;` is accepted. The GNU form `a ?: b` gets the same handling.
+Handling: TRACK destination-based role conversion for each selected value and every pointer-bearing subobject of an aggregate. A `?:` selects one source, and comma takes its right operand. Moves occur only on the evaluated path. Loans are conservatively joined at merge points. A null arm adds no loan. For an OWNER destination, each possible source must be an owner or null. A BORROW cannot become MUT_BORROW. The comma left operand is discarded and still needs owner-leak checking. Assignment-expression values read the destination after the store, so using that value as an owner moves it onward (BC-OWN-007).
 
 ### BC-OWN-021 Parameters of main
 
@@ -1196,7 +1231,7 @@ int main(int argc, char **OWNER argv) { free(argv[1]); return 0; }
 int main2(int argc, char *MUT_BORROW *MUT_BORROW argv) { argv[1][0] = 'x'; return 0; }
 ```
 
-Handling: REJECT an OWNER role on any level of `argv` or `envp`, and REJECT a drop of any value derived from them. The accepted form is `char *MUT_BORROW *MUT_BORROW argv`: a mutable borrow of an array of mutable borrows, because the standard makes the strings modifiable (5.1.2.3.2p2). The strings live until program exit.
+Handling: REJECT an OWNER role on any level of `argv` or an implementation-profile `envp`, and reject a drop of any derived value. Require explicit roles under BC-DECL-001. The accepted `argv` form is `char *MUT_BORROW *MUT_BORROW argv`. It borrows the modifiable array and its modifiable strings from the host. Their lifetime reaches program termination. Do not mistake the host's objects for allocation-summary results.
 
 ### BC-OWN-022 One destroy function per type
 
@@ -1209,7 +1244,7 @@ DESTROY void node_free_fast(struct Node *OWNER n);
 void f(struct Node *OWNER n) { free(n); }
 ```
 
-Handling: REJECT a second `DESTROY` function for one type, here `node_free_fast`. REJECT `f`: once `struct Node` has a destroy function, an owner of it must be dropped through `node_free`, and plain `free` is rejected. The body of a destroy function is checked like any other: it must drop nested owners before it frees the object (BC-OWN-017).
+Handling: REJECT a second `DESTROY` function for one type, here `node_free_fast`. Reject `f` as an ordinary caller's bypass of the registered destroy. Check the destroy body like any other body. It must discharge nested owners and perform the final storage release. Permit that final `free(n)` inside the registered destroy after those obligations are discharged. This narrow release rule prevents the type-level policy from rejecting its own implementation. It does not give ordinary callers permission to bypass `node_free`.
 
 ### BC-OWN-023 Erasing the type of an owner
 
@@ -1422,7 +1457,7 @@ t[0] = 'x';
 const char *BORROW ok = "abc";
 ```
 
-Handling: TRACK a string literal as the address of a static read-only array. ACCEPT it as a BORROW. REJECT it as an OWNER or MUT_BORROW, and REJECT any write through a pointer that came from a literal. `__func__` gets the same handling.
+Handling: TRACK a literal as static read-only storage, including a direct subscript that creates no named borrow. Reject a direct write such as `"abc"[0] = 'x'` and every mutable or owning view of the literal. Shared loans are allowed. `__func__` and supported predefined function-name arrays use the same read-only policy. A string literal used to initialize a character array copies bytes into that separate array (6.7.11p15, p16 and p22). It creates no loan from that array to the literal, and a short initializer zero-fills the remainder.
 
 ### BC-LOAN-014 Lifetime bounds between places
 
@@ -1433,7 +1468,7 @@ int *BORROW first(int *BORROW a LIFETIME_BOUND(return), int *BORROW b);
 int *BORROW f(void) { int x; int y; return first(&x, &y); }
 ```
 
-Handling: TRACK `LIFETIME_BOUND(target, ...)` on a parameter. It says that values derived from the parameter may flow into each target, so each target must not outlive the argument's loans. A target is `return`, the name of another parameter, or the name of a global. A parameter name stands for the places reached through that parameter. A global target is covered in BC-GLOB-006. The bare form `LIFETIME_BOUND` means `LIFETIME_BOUND(return)`.
+Handling: TRACK `LIFETIME_BOUND(target, ...)` on a parameter. It says that values derived from the parameter may flow into each target, so each target must not outlive the argument's loans. A target is `return`, the name of another parameter, or the name of a global. A parameter name stands for the places reached through that parameter. A global target is covered in BC-GLOB-006. Use `LIFETIME_BOUND(return)` explicitly. A function-like variadic macro cannot also expand in a bare object-like form.
 
 At the call site, the loans of the marked argument flow into the result or into the objects behind the target arguments, and they stay live while those values are used. The example must be rejected. The tie constrains both sides. The target cannot use the value after the source's object ends, and a mutable source stays frozen while the target holds its loan. Both constraints start at the call point and end at the last use under NLL rules, so the two sides can end at different points (BC-LOAN-021 to BC-LOAN-033). The attribute is on the parameter declaration, so `fd->hasAttr<LifetimeBoundAttr>()` does not find it. Clang's own `lifetimebound` covers only the `return` target, so the general form needs a `bc_` annotation.
 
@@ -1694,7 +1729,7 @@ int r = use(*p, p);
 int s[2] = { *b, (free(p), 0) };
 ```
 
-Handling: REJECT an expression where one operand moves, frees, invalidates, mutably borrows or writes a place that a sibling operand reads, borrows or uses. The siblings are call arguments, operands of binary operators other than `&&`, `||`, `?:` and comma, assignment operands and initializer-list elements. Clang's CFG fixes one order, but C permits others, so the CFG order alone is not enough.
+Handling: TRACK operand structure and sequencing separately from the CFG's chosen order. Include the function designator, call arguments, binary and assignment operands, array-subscript operands and initializer elements. Relate nested events to their operand subtree. For unsequenced operands, reject conflicting pointer-sensitive writes and uses, including moves, drops, invalidations and mutable loans. Two unsequenced modifications of the same pointer state also reject. Initializer-list expressions are indeterminately sequenced (6.7.11p24). Do not apply C's unsequenced two-write rule to them. Still reject when one permitted order causes a temporal error, such as a drop before another element's pointer use. Preserve sequencing within each operand. Datalog derives conflicts from operation, overlap and sequencing facts.
 
 ### BC-EXPR-002 Sequenced operators
 
@@ -1728,7 +1763,7 @@ int f(int *OWNER p) { free(p); return sizeof *p; }
 int g(int *OWNER p) { return _Generic(0, int: 0, default: (free(p), 1)); }
 ```
 
-Handling: IGNORE the operands of `sizeof`, `typeof` and `typeof_unqual`, unless the operand has a variably modified type. Then it is evaluated, and every read and dereference in it produces events (BC-DECL-023). IGNORE in every case the operand of `alignof`, the controlling expression and unselected associations of `_Generic`, and the arguments of `__builtin_object_size` and `__builtin_dynamic_object_size`. None of these is ever evaluated. `f` and `g` are safe in this respect.
+Handling: IGNORE the value operand of `sizeof` unless its type is a variable length array. `typeof` and `typeof_unqual` evaluate an operand with variably modified type. Lower an evaluated operand with all ordinary effects, including calls, moves and stores. Independently account for size expressions under BC-DECL-023, including unspecified evaluation. Always ignore the `alignof` operand, the `_Generic` controlling expression and unselected associations. Do not assume that a compiler builtin is unevaluated from its name. Reject `__builtin_object_size` and `__builtin_dynamic_object_size` until their target-Clang evaluation behavior is verified and modelled under BC-LIB-002. The ordinary `sizeof` and `_Generic` examples are safe in this respect.
 
 ### BC-EXPR-005 Generic selection
 
@@ -1738,7 +1773,7 @@ Clause: 6.5.2.1
 int *BORROW r = _Generic(x, int: &a, default: &b);
 ```
 
-Handling: TRACK only the selected association, through `getResultExpr()`. Clang's CFG has no case for `GenericSelectionExpr`, so it adds the controlling expression and every association as elements. Mark the controlling expression and the unselected subtrees, and emit no events for CFG elements inside them. Test a drop in the controlling expression, a drop in an unselected association and a move in the selected one.
+Handling: TRACK only the selected association through the front end's selected-expression information. Suppress runtime events from the controlling expression and every unselected subtree, even if the CFG includes them. Preserve required declaration and type checks. Test target-Clang CFG behavior before relying on which subexpressions appear as elements. A selected move, an unselected drop and an unevaluated controlling-expression drop need separate tests.
 
 ### BC-EXPR-006 Casts that change the pointee type or the role
 
@@ -1752,11 +1787,14 @@ struct A *MUT_BORROW a = m;
 struct C *BORROW c = m;
 ```
 
-Handling: REJECT a pointer conversion, explicit or implicit, between two distinct complete object types that changes the pointee type beyond qualifiers. The exceptions are:
+Handling: REJECT a pointer conversion, explicit or implicit, that changes the retained object type beyond permitted qualifiers. This applies through `void *`, character pointers and incomplete types as well as between complete types. Incomplete containment is unknown and cannot justify a pointer-free exemption. The exceptions are:
 
 - the first conversion of an allocation result from `void *` to `T *`
 - a conversion of an owner or borrow to `void *` that keeps the original type and place (BC-OWN-023), and the round trip back to that type
 - an argument conversion at a call whose summary models the pre-conversion type, such as `free` and `memcpy` (BC-EXPR-007)
+- a conversion to a character pointer for a pointer-free source object, with the original object identity retained for later conversions
+
+Qualifier-only conversions preserve identity and roles. A summarized result that aliases an argument also retains that argument's object type. An erased pointer cannot be assigned a new unrelated type merely because the intermediate C type is `void *`.
 
 Check `CK_BitCast` and `CK_NoOp` on `ImplicitCastExpr` and `CStyleCastExpr`. Do not strip casts before this check.
 
@@ -1782,7 +1820,7 @@ for (size_t i = 0; i < sizeof a; i++) d[i] = s[i];
 *(long *)&b = 0;
 ```
 
-Handling: REJECT a conversion to a character pointer, `void *` or another type when the source pointee contains a pointer. This includes `uint8_t *` and implicit conversions at call arguments. Byte access is allowed only for objects whose types contain no pointers. Two conversions are exempt, because the summary sees the original type: an argument of a call whose summary models the pre-conversion pointee type, such as `free(s)` for a struct owner or `memcpy` under BC-LIB-009, and a conversion to `void *OWNER` that keeps the type (BC-OWN-023).
+Handling: REJECT unmodelled access to a pointer-bearing object's representation through character or unrelated pointer types. Unknown containment cannot use the pointer-free exemption. This includes implicit call conversions and `nullptr_t` storage. A conversion to `void *` may preserve an owner or borrow only when it retains the original type, roles, origin and nested obligations under BC-EXPR-006. That erased view does not permit byte access or unrelated retyping. A summarized operation can inspect the original type and apply its explicit typed-copy, fill or release rule. Until such a rule applies, byte access to pointer-bearing storage remains rejected. Pointer-free character access still uses the retained original object identity.
 
 ### BC-EXPR-008 Struct and first member
 
@@ -1839,7 +1877,7 @@ int *BORROW c = z;
 void *OWNER d = NULL;
 ```
 
-Handling: ACCEPT. Treat every `CK_NullToPointer` result as the null constant with no loan. A `nullptr_t` object carries no loans.
+Handling: ACCEPT null conversions with no allocation and no loan. Preserve the ordinary argument or source use when a null value is read from an object. A `nullptr_t` object has no loan and default or empty initialization produces `nullptr`. Its bytes still need protection: an invalid representation makes a later lvalue conversion undefined (7.21.2p3). Apply the pointer-bearing byte-write restrictions of BC-EXPR-007, BC-LIB-009 and BC-LIB-010 to `nullptr_t` storage. Do not treat its scalar type as permission for arbitrary byte input.
 
 ### BC-EXPR-012 Aggregate copy
 
@@ -1853,7 +1891,7 @@ void sink(struct S s);
 struct S dup(struct S s) { return s; }
 ```
 
-Handling: TRACK a whole-struct copy like an `Array[...]` access. Each pointer field of the destination receives the union of the loans held by all pointer fields of the source. Ownership still moves per field: each OWNER and MUT_BORROW field of the source moves to its matching field in the destination, and the source becomes partly moved. BORROW fields copy. Apply this to assignment, initialization, by-value arguments, return and `memcpy` of identical types (BC-LIB-009). An overwritten owner field in the destination is a leak (BC-OWN-010). After `b = a` in the example, `a.p` is moved, so a later `free(a.p)` is a use after move (BC-EXPR-021). BC-EXPR-019 to BC-EXPR-023 cover the details.
+Handling: TRACK every pointer-bearing subobject recursively, including array elements, nested records and anonymous members. An aggregate value read requires each such source subobject to be assigned. Apply role conversion to matching source and destination subobjects. OWNER and MUT_BORROW state moves, while BORROW loans copy. Overwriting a live destination owner leaks. Loan sets may still collapse conservatively across the copied subtree, as in BC-EXPR-020. Preserve separate owner identities and destruction obligations. Apply the rule to assignment, initialization, arguments, returns and value carriers. An exact self-assignment transfers no ownership and leaks nothing. It still requires every pointer-bearing source subobject to be assigned. Byte copies use BC-LIB-009's additional representation and overlap restrictions. Flexible tails use BC-DECL-021. After the example's copy, `a.p` is moved and `b.p` owns its allocation.
 
 ### BC-EXPR-013 Initializer lists
 
@@ -1873,10 +1911,10 @@ Clause: 6.7.11p20, footnote 170
 
 ```c
 struct S { int *OWNER p; };
-struct S s = { .p = malloc(4), .p = NULL };
+void f(void) { struct S s = { .p = malloc(4), .p = NULL }; }
 ```
 
-Handling: REJECT an initializer list that initializes one subobject twice when either initializer is not a constant. The standard leaves open whether the overridden initializer runs.
+Handling: REJECT an initializer list with a non-constant overridden initializer. The overridden expression may be omitted, so its allocation, move or drop cannot follow one fixed event path. Inspect the syntactic initializer as well as Clang's semantic form. A constant overridden initializer has no runtime effect and does not require this rejection.
 
 ### BC-EXPR-015 Address constants in static initializers
 
@@ -1889,7 +1927,7 @@ static int *BORROW r = g + 2;
 static void (*fp)(void) = f;
 ```
 
-Handling: TRACK the address constants of 6.6p9 to 6.6p12: a null pointer, a function designator, array and function decay, an lvalue that designates an object with static storage duration and is reached with `.`, `->`, `[]`, `*` and `&` without an access, such an address plus or minus an integer constant expression, a cast of an allowed form, and a conditional whose arms are all allowed forms. Object addresses produce static loans. Decode global and static initializers in this pass, and emit their loans and initial values. REJECT any other initializer form. A function designator stored this way is a plain value (BC-CALL-004), and only a call through it is checked (BC-CALL-003).
+Handling: TRACK the value of an allowed initializer constant expression, including named and compound-literal constants supported in the selected edition. The expression must be or evaluate to an allowed 6.6 form. Unevaluated branches do not create runtime events. Decode the evaluated address operations, selected conditional arm, static subobject and constant offset. Preserve function designators as values under BC-CALL-004. Emit static initial values and loans once per object. The integer-to-pointer rejection in BC-EXPR-010 still applies even where C permits an implementation-defined address constant. Reject any form whose value or evaluation context the decoder cannot establish.
 
 ### BC-EXPR-016 Pointer subtraction and relational comparison
 
@@ -1910,7 +1948,7 @@ Clause: Clang extension
 int v = ({ int t = *p; t; });
 ```
 
-Handling: REJECT.
+Handling: REJECT, except for a narrowly recognized implementation `assert` wrapper under BC-LIB-023. That exception must decode the evaluated assertion operand and failure path. It does not permit arbitrary user statement expressions.
 
 ### BC-EXPR-018 Compound assignment on pointers
 
@@ -2000,7 +2038,7 @@ void f(void) {
 }
 ```
 
-Handling: REJECT. A struct value that passes through a parameter, a return, a temporary or a compound literal carries one collapsed loan set. After the call, `r.a` may hold the loan on `x`, so the read is rejected. This is less precise than per-field tracking, but it is sound, and it keeps struct rvalues to one origin each.
+Handling: REJECT the example because the conservative collapsed loan set includes `x`. Aggregate `?:` and comma values must also transfer every OWNER and MUT_BORROW subobject from the evaluated source. A call result or other discarded aggregate carrying owners needs the same leak check as an owner pointer result. A value carrier can hold those obligations without claiming that every struct rvalue has a C temporary lifetime. Where 6.2.4p8 supplies a language temporary, BC-LIFE-010 ends it at the full-expression boundary.
 
 ## 7. Control flow
 
@@ -2013,7 +2051,7 @@ Clause: 6.7.13.7p4, J.2(68)
 void f(void) { int *OWNER p = malloc(4); free(p); die(); *p = 1; }
 ```
 
-Handling: REJECT a function with a body and the noreturn attribute when its exit point is reachable from its entry. Clang's CFG cuts the path after every noreturn call, so code after the call is never checked.
+Handling: TRACK normal returns and reachable fallthrough separately from proven non-returning path ends. Reject a noreturn definition that can return normally or reach its closing brace. A synthetic CFG successor used to represent a noreturn call is not a normal return. Classify it explicitly and test the target Clang CFG. Do not delete a genuine path because a declaration claims noreturn. Check every available body and trust a bodiless noreturn assertion only under BC-TOOL-011.
 
 ### BC-FLOW-002 Noreturn prototype
 
@@ -2093,7 +2131,7 @@ Clause: 5.1.2.3.4p1, footnote 7, 7.24.4
 void f(void) { int *OWNER p = malloc(4); if (!p) exit(1); free(p); }
 ```
 
-Handling: TRACK `exit`, `abort`, `_Exit` and `quick_exit` as path ends with no edge to the function exit. `exit` does not end automatic objects of the callers. ACCEPT owners that are live at a termination call: leaks at program exit are allowed. A return from the initial call to `main` is equal to a call to `exit` (5.1.2.3.4p1), so owners that are live at that return are also allowed. C permits a recursive call to `main`, and a return from it is an ordinary return. REJECT calls to `main` and uses of its address in checked code, so that every return from `main` is a return from the initial call. Other checks still apply on the path to the call, and the README must state this policy.
+Handling: TRACK termination as a path end after all required effects. Leaks at program termination are allowed. Pointer validity and retained-buffer checks still apply. `exit` flushes and closes open streams while its callers' automatic objects remain live. Returning from the initial call to `main` ends `main`'s automatic lifetimes before the implicit exit work (5.1.2.3.4 footnote 7). This difference matters once `setvbuf` and `setbuf` retention is modelled (BC-LIB-016). Add implicit uses of live streams and their retained buffers at that work. Conservatively include possible flush uses for `abort`, `_Exit` and `quick_exit`, whose library behavior can include implementation-defined flushing. Do not add uses of unrelated hidden state such as `strtok` solely because execution ends. Reject calls to `main` and uses of its address so a return from it has one termination meaning. Classify synthetic CFG exit edges separately under BC-FLOW-001.
 
 ### BC-FLOW-009 Nested functions and blocks
 
@@ -2133,10 +2171,10 @@ void f(int *OWNER p, int *OWNER q) {
 void g(int *BORROW *MUT_BORROW pp) { (*pp)++; }
 ```
 
-Handling: TRACK each CFG element as two points, Start and Mid, with the edges Start to Mid and Mid to the Start of the next element. Start holds the element's uses: reads of operands, the read half of `++`, `--` and compound assignment, and the uses of call arguments. Mid holds the element's effects: stores, moves, new loans, kills, invalidations, drops, new owners, and the `GLOBALS` and `LIFETIME_BOUND` effects of a call.
+Handling: TRACK each ordered evaluation event with Start and Mid points. Start records uses and Mid records the operation's effects after those uses. Give separate ordered events to successive declarators within one declaration (6.8.1p3). Preserve empty-block, label and branch edges even when no ordinary statement event exists. An AST-node identity and its evaluation context prevent duplicate events when CFG and type traversal meet. Assignment stores occur after operand evaluation. Calls can need separate argument, callee-entry, callee-exit and result events for conditional summaries. Two points are the common event unit. Calls and other compound expressions can need more events. Test `setAllAlwaysAdd()` and target CFG shapes before relying on them.
 
 - `free(p)` uses `p` at Start and invalidates loans on `*p` at Mid, so the call does not conflict with its own use.
-- `realloc(q, 16)` uses `q` at Start. It is written in the form that BC-LIB-006 accepts. At Mid, it invalidates the loan in `b`, moves the old owner and creates the new one. The later read of `*b` must be rejected.
+- `realloc(q, 16)` uses `q` before the call. Its recognized null-test branch applies different state transitions. Success replaces the allocation and invalidates the old loan in `b`. Failure keeps the old owner and its loans. The later read of `*b` on success must be rejected.
 - `(*pp)++` reads `*pp` at Start and writes it at Mid.
 
 Lifetime-end elements and scope ends have only effects, at their Mid point.
@@ -2181,7 +2219,7 @@ void (*fp)(int *OWNER) = take;
 fp(p);
 ```
 
-Handling: REJECT a call through a function pointer, unless the function pointer type carries a role contract.
+Handling: REJECT every call through a function pointer in checked code, even when its type carries roles. Roles alone do not establish bounds, effects, noreturn or execution properties. Storing an address remains allowed under BC-CALL-004. A summarized synchronous callback is a separate trusted call mechanism with explicit target and contract checks. General indirect-call support requires complete target contracts and is outside the minimal plan.
 
 ### BC-CALL-004 Function address as a value
 
@@ -2193,7 +2231,7 @@ qsort(v, n, sizeof *v, cmp);
 void (*fp)(void) = f;
 ```
 
-Handling: ACCEPT a function designator as a value. Storing a function address has no temporal effect. The hazards are calls through it, which BC-CALL-003 rejects, and callees that keep or call it. So REJECT passing a function address to a function whose contract does not declare a callback contract for that parameter. A function with a body in the checked translation units has its calls checked there (BC-CALL-003). A summary or bodiless contract must declare the callback parameter roles and when the callback runs, or the call is rejected.
+Handling: ACCEPT storing or copying a function address as an inert value while BC-CALL-003 rejects indirect calls. Passing that address to a callee requires a callback contract. Apply this gate recursively to function pointers inside aggregates, returned values and variadic arguments. The callback contract must identify supported targets, argument roles, effects, retained state and when invocation occurs. The minimal supported run mode is synchronous. Reject unknown timing and the forbidden `ASYNC`, `EXIT_TIME`, `CONCURRENT` and `CONTEXT_SWITCH` modes. A trusted contract cannot silently omit callback behavior. Reject the pass until the summary and target checks exist.
 
 ### BC-CALL-005 Casts between function types
 
@@ -2204,7 +2242,7 @@ void (*fp)(int *OWNER) = (void (*)(int *OWNER))borrow_only;
 void *v = (void *)f;
 ```
 
-Handling: REJECT casts that change a function pointer type, and casts between function pointers and object pointers.
+Handling: REJECT explicit or implicit conversions that change a function pointer's C type, and conversions between function and object pointers. A compatible function-address assignment does not authorize a call or satisfy a callback contract. Keep the full callback check at the receiving summarized call. This avoids adding a function-pointer target analysis while all general indirect calls remain rejected.
 
 ### BC-CALL-006 Variadic function definitions
 
@@ -2232,7 +2270,7 @@ register_all(1, p);
 free(p);
 ```
 
-Handling: REJECT a pointer argument, or an argument that contains a pointer, in the variadic part of any call, unless the callee summary has a clause for variadic arguments. The clause gives their role and says whether the callee keeps them.
+Handling: REJECT a pointer argument, or an argument that contains a pointer, in the variadic part unless a summary covers that exact converted argument position. Use types after default argument promotions and array or function decay. A fixed-shape clause gives the required count, type, role, retention and effects per position. A format-driven call needs the per-call mapping in BC-CALL-008. A generic permission for all variadic pointers is insufficient. Unsupported `va_list` and `v*` paths remain rejected under BC-CALL-006.
 
 ### BC-CALL-008 printf and scanf families
 
@@ -2244,7 +2282,7 @@ scanf("%d", b);
 sscanf(buf, "%p", &q);
 ```
 
-Handling: REJECT while no summary exists. A summary needs a literal format string. It treats printf pointer arguments as shared reads, rejects `%n`, treats scanf pointer arguments as mutable borrows, and rejects `%p` in scanf formats.
+Handling: REJECT until a family summary and literal-format parser exist. Parse the decoded literal after escape handling and concatenation (6.4.5p5 and p6). Emit descriptive conversion and argument-position facts. Datalog checks actual argument count, promoted types and roles in both directions. A pointer at a scalar conversion is invalid too. In printf, star width and precision consume preceding `int` arguments. In scanf, assignment-suppression star consumes no pointer argument. Model length modifiers and scansets explicitly. Reject unknown conversions, modifiers, positional forms, extensions and non-literal formats. Reject every printf `%n` form and every scanf `%p` form, including decoded and length-modified spellings. Output strings are shared reads. Scanf destinations need mutable access and cannot overwrite pointer-bearing storage under BC-LIB-020. Apply the same parser contract to wide or Annex K families when supported. Keep `v*` calls rejected until `va_list` provenance exists.
 
 ### BC-CALL-009 Signal handlers
 
@@ -2294,7 +2332,7 @@ Handling: REJECT every call to a function whose contract has the `CONCURRENT` pr
 
 ### BC-CALL-013 Calls to unprototyped functions
 
-Clause: 6.5.3.3p6, 6.7.7.4p14 (C17), Annex M
+Clause: C17 6.5.2.2p6 and 6.7.6.3p14, Annex M.2 (C23 removal)
 
 ```c
 int g();
@@ -2304,11 +2342,11 @@ void k(int *OWNER p) { other(p); }
 int other();
 ```
 
-Handling: TRACK in C17 and earlier. A call through a declaration without a prototype takes its contract from the declaration in the same redeclaration chain that has parameter information: a prototype or a definition, wherever it is in the translation unit. In `h`, the definition of `g` gives the parameter an OWNER role, so the call moves `p`. REJECT the call in `k`, because no declaration of `other` gives parameter information. Also REJECT a call whose argument count or argument roles do not match that declaration. Default argument promotions do not affect pointers.
+Handling: TRACK in C17 and earlier. A call through a declaration without a prototype takes its contract from the declaration in the same redeclaration chain that has parameter information: a prototype or a definition, wherever it is in the translation unit. In `h`, the definition of `g` gives the parameter an OWNER role, so the call moves `p`. REJECT the call in `k`, because no declaration of `other` gives parameter information. Also REJECT a call whose argument count, roles or promoted C types do not match the effective declaration or definition. Preserve no-prototype call form separately from the function's normalized type. Apply the selected edition's default-promotion and compatibility rules, including their narrow exceptions. A later declaration cannot repair an incompatible call ABI. Pointers do not undergo default argument promotion, but their types still need compatibility.
 
 ### BC-CALL-014 K&R definitions
 
-Clause: 6.9.2p6 (C17), Annex M
+Clause: C17 6.9.1p6, Annex M.2 (C23 removal)
 
 ```c
 int g(q, n) int *OWNER q; int n; { free(q); return n; }
@@ -2388,7 +2426,7 @@ Clause: 6.8.7.5, 6.2.4p2
 ```c
 const char *BORROW name(void) { return "fixed"; }
 int *BORROW glob(void) { return &g; }
-int *BORROW first(int *BORROW a LIFETIME_BOUND, int *BORROW b) { return b; }
+int *BORROW first(int *BORROW a LIFETIME_BOUND(return), int *BORROW b) { return b; }
 ```
 
 Handling: ACCEPT a BORROW or MUT_BORROW result that points to a static object. A result that points to an argument's object must come from a parameter with a `return` bound, declared or inferred (BC-LOAN-014, BC-LOAN-016, BC-CALL-015). REJECT `first`, because it returns a loan from `b`, which has no `return` bound.
@@ -2398,7 +2436,7 @@ Handling: ACCEPT a BORROW or MUT_BORROW result that points to a static object. A
 Clause: 6.5.3.3
 
 ```c
-int *MUT_BORROW at(int *MUT_BORROW a LIFETIME_BOUND, size_t i);
+int *MUT_BORROW at(int *MUT_BORROW a LIFETIME_BOUND(return), size_t i);
 void f(int *MUT_BORROW arr) {
     int *MUT_BORROW p = at(arr, 0);
     arr[1] = 1;
@@ -2414,8 +2452,8 @@ Clause: 6.5.3.4, 6.8.7.5
 
 ```c
 struct S { int x; int *BORROW p; };
-int *BORROW fx(struct S *BORROW s LIFETIME_BOUND) { return &s->x; }
-int *BORROW fp(struct S *BORROW s LIFETIME_BOUND) { return s->p; }
+int *BORROW fx(struct S *BORROW s LIFETIME_BOUND(return)) { return &s->x; }
+int *BORROW fp(struct S *BORROW s LIFETIME_BOUND(return)) { return s->p; }
 ```
 
 Handling: TRACK `fx` as a loan on the field `x` of the object behind `s`, bounded by the argument. TRACK `fp` as a copy of the borrow stored in the field. That borrow lives at least as long as the struct that holds it, so the bound on `s` is sound. A move of an OWNER field out of `*s` falls under BC-OWN-009.
@@ -2490,7 +2528,7 @@ void *OWNER make(size_t n);
 void f(void) { struct T *OWNER t = make(sizeof *t); free(t); }
 ```
 
-Handling: ACCEPT the first conversion of a `void *` owner result to `T *` (BC-EXPR-006). REJECT a later conversion of the same object to another type.
+Handling: TRACK a first typed view only when a trusted allocation summary or complete result contract supplies the required fresh-storage state. A `void *OWNER` result alone does not prove freshness or absence of nested owners. If its original type or object state is unknown, use BC-DECL-020's incomplete-type rule and reject unsafe reinterpretation or release. A retained typed object can round-trip only to its original type under BC-EXPR-006. This prevents a generic owner result from bypassing field initialization or destruction obligations.
 
 ### BC-RET-014 Owner out-parameter
 
@@ -2718,7 +2756,7 @@ GLOBALS(drops(n)) void b(void);
 void c(int x) GLOBALS(reads(x));
 ```
 
-Handling: REJECT an item that names something that is not an object with static storage duration, or a `drops` item on a global that holds no owner. Resolve names at the function declaration, including block-scope `extern` declarations (BC-DECL-027).
+Handling: REJECT the unrecognized global target in the example. Ordinary global effects must name static-storage objects, and `drops` requires an owner-bearing target. Pseudo-globals come only from an explicit summary namespace under BC-GLOB-016. A `returns(g)` item describes a borrow and cannot produce an OWNER result. Validate owner state transitions under BC-GLOB-035. Resolve names and paths through BC-DECL-038, including explicit body lookup for private static objects.
 
 ### BC-GLOB-013 Global owner state at function exit
 
@@ -2730,7 +2768,7 @@ GLOBALS(drops(g_buf)) void leave_dangling(void) { free(g_buf); }
 GLOBALS(drops(g_buf)) void reset(void) { free(g_buf); g_buf = NULL; }
 ```
 
-Handling: REJECT `leave_dangling` and ACCEPT `reset`. Every global owner must hold a valid owner or null at the entry and exit of every function. A function with `drops(g)` must restore that state before it returns.
+Handling: TRACK valid owner or null state at function entry, normal exit and every call or callback that could observe the global. Reject `leave_dangling` and accept `reset`. A moved or dropped global can be temporarily empty only while no operation can observe it. An observing recursive call cannot rely on the caller restoring the owner later. A declared `drops(g)` covers possible invalidation but does not itself prove the required restoration. Check the body or trust its complete external postcondition under BC-TOOL-011.
 
 ### BC-GLOB-014 Static local returned by a function
 
@@ -2995,6 +3033,18 @@ void f(int c) { int x = 1; g_ptr = &x; maybe_clear(c); }
 
 Handling: REJECT. A `writes` or `drops` effect is a possible store, so it does not kill the loan that the global holds. The loan on `x` is still live at the function exit. Only a strong store in the function itself kills it (BC-OWN-011).
 
+### BC-GLOB-035 Owner effects and returned global loans
+
+Clause: 6.2.4p2, 6.5.17.2, 7.24.3.3p2
+
+```c
+int *OWNER g;
+GLOBALS(returns(g)) int *OWNER duplicate(void);
+void f(void) { int *OWNER p = duplicate(); free(p); free(g); g = NULL; }
+```
+
+Handling: REJECT `duplicate`'s contract. A `returns(g)` loan never creates a second owner of `g`'s allocation. Moving an owner out requires an explicit transfer that restores `g` to valid or null state. A write to an owner-bearing slot needs overwrite checking and a post-call owner state. A may-write effect alone cannot manufacture a fresh allocation, nullness or definite assignment. Separate the global pointer slot from its pointee. A store to the slot does not necessarily end the old pointee's lifetime, although conservative loan invalidation is permitted. If one external contract both drops a global and returns a loan through it, require an explicit post-drop source. Reject the combination until the summary can distinguish old and new values. Inferred bodies must prove the same transitions before an observing call and at normal exit.
+
 ## 11. Library summaries
 
 ### BC-LIB-001 Summary binding
@@ -3007,7 +3057,7 @@ static void *malloc(size_t n) { static char b[8]; return b; }
 void f(void) { char *OWNER p = malloc(8); free(p); }
 ```
 
-Handling: TRACK a summary on any declaration with external linkage, no body in the checked translation units, the summarized name and a matching signature, wherever it is declared. A program may declare `malloc` itself without including `<stdlib.h>` (7.1.4p2). The system-header location is used only for diagnostics. REJECT a user definition, with any linkage, of a name that has a summary, and compare signatures across files (BC-TOOL-008).
+Handling: TRACK summary applicability using a declared library profile, declaration identity, linkage and C signature. The profile can provide newer C or POSIX functions in an older language mode. Language mode alone does not establish API availability. A compatible manual library declaration may bind without including its header (7.1.4p2). Bind before missing-role checks so the summary can supply roles. Reject incompatible C declarations and conflicting explicit temporal annotations for a profile-provided name. They must not fall through to the generic trusted-prototype rule. Reject user definitions of names that the selected profile reserves for the summarized library entity. A same-spelled user function outside that profile uses its checked body or ordinary trusted contract. Implementation inline bodies remain unchecked unless explicitly supported, and calling one needs a summary. An unsummarized function remains rejected regardless of whether its parameters are pointer-free.
 
 ### BC-LIB-002 Builtin spellings
 
@@ -3020,7 +3070,7 @@ __builtin___memcpy_chk(d, s, 4, 4);
 void *v = __builtin_assume_aligned(p, 8);
 ```
 
-Handling: TRACK `__builtin_X` and `__builtin___X_chk` with the summary of `X`, found by `getBuiltinID()`. REJECT every other builtin except an allowlist of builtins with no pointer effect, such as `__builtin_expect`.
+Handling: TRACK a recognized builtin ID with an exact target-version model. Library aliases can share a summary only after signature and operation matching. Fortified forms also need their extra arguments accounted for. Every allowed builtin needs an argument-evaluation rule and a result rule. A pass-through result retains its source role, type and object identity. A pointer-free result does not imply unevaluated arguments or absent hidden effects. Reject unmodelled builtins, including object-size and assumption builtins whose lowering has not been verified. Require target evidence before treating the operands of `__builtin_assume`, `__builtin_constant_p` or the object-size builtins as unevaluated.
 
 ### BC-LIB-003 Library macros and generic forms
 
@@ -3044,6 +3094,8 @@ int *OWNER r = aligned_alloc(64, 128);
 ```
 
 Handling: TRACK the result as a new owner of an allocated object. The result may be null. Pointer fields of a `malloc` or `aligned_alloc` object start uninit, and those of a `calloc` object start as null (BC-LIFE-020).
+
+A zero-size allocation can return null or a non-null pointer that cannot be used to access an object. Bounds and zero-extent access remain external spatial obligations under BC-TOOL-013. Do not mark nonexistent elements as initialized. Allocation failure does not create nested owner obligations.
 
 ### BC-LIB-005 free
 
@@ -3069,7 +3121,7 @@ int v = *first;
 p = realloc(p, 16);
 ```
 
-Handling: TRACK `realloc` as a call that invalidates every loan on the old object and returns a new owner. The contents move to the new object, including nested owners, and the old object drops without the nested-owner check. On failure, the result is null and the old owner stays live. Model this with a null-test branch on the result. REJECT `p = realloc(p, n)` until that branch exists, because the failure path leaks. Only the elements up to the lesser of the old and new sizes move. If the pointee type contains owners and the new size may be smaller than the old one, REJECT the call. The owners in the discarded tail would never be dropped, and `Array[...]` cannot tell them apart from the kept ones. This applies in every C mode.
+Handling: TRACK `realloc` with explicit success and failure transitions. Reject every call with an owner argument until the recognized result-null branch exists. This includes a separate destination such as `t`, as well as `p = realloc(p, n)`. On success, invalidate old allocation loans, move the old owner and create one replacement owner. Transfer nested state for complete preserved elements. On failure, return null and keep the old allocation, owner and loans unchanged. Do not join these paths by pretending the old owner was unconditionally moved or dropped. An unknown result can retain both alternatives conservatively until the branch. `realloc(NULL, n)` uses allocation semantics. For owner-bearing elements, require old and new sizes to be known whole-element extents and reject a possible truncated owner. Growth must preserve the prefix and initialize only the new tail as described in BC-LIFE-021. Reject when those state distinctions are unavailable.
 
 ### BC-LIB-007 realloc with size zero
 
@@ -3079,7 +3131,7 @@ Clause: 7.24.3.7p3
 int *OWNER shrink(int *OWNER p, size_t n) { return realloc(p, n * sizeof *p); }
 ```
 
-Handling: REJECT a `realloc` call on a non-null pointer unless the size is a nonzero constant expression or a form that bchk proves nonzero, such as a constant times `sizeof`. In C17 and earlier, `realloc(p, 0)` is implementation-defined. In C23 it is undefined behavior (7.24.3.7p3). The rejection applies in every mode. `realloc(NULL, n)` behaves like `malloc(n)` and needs no size check.
+Handling: REJECT a `realloc` call on a possibly non-null pointer unless its requested size is provably nonzero using supported constant evaluation. An expression such as `n * sizeof *p` does not prove this because `n` can be zero or the product can wrap. Positive constants and positive constant `sizeof` forms can qualify. C23 makes zero size undefined for a non-null input. Earlier editions differ, so rejecting this form in every mode is the common conservative policy. A known null input uses `malloc` semantics, including its zero-size conditions.
 
 ### BC-LIB-008 free_sized and free_aligned_sized
 
@@ -3090,7 +3142,7 @@ void *OWNER q = malloc(10);
 free_sized(q, 20);
 ```
 
-Handling: TRACK `free_sized` and `free_aligned_sized` as drops by the destroy function `free` (BC-OWN-005). The size and alignment arguments need not match the request. A mismatch is spatial undefined behavior, which is out of scope, and an implementation may ignore the arguments (7.24.3.4 NOTE 1).
+Handling: REJECT until the summary can prove the exact allocation-family, size and alignment preconditions. `free_sized` accepts null or matching `malloc`, `calloc` and `realloc` results. `free_aligned_sized` accepts null or a matching `aligned_alloc` result. Matching size and alignment are C requirements even if an implementation ignores the arguments. The example has undefined behavior and must not be described as a valid drop. Keep allocator identity and request metadata with the owner through moves and `void *` erasure. These operations are permitted final releases in the `free` destroy family only after their preconditions hold. A minimal implementation can reject the non-null forms without adding value analysis. Plain `free` remains available for compatible allocations.
 
 ### BC-LIB-009 memcpy and memmove
 
@@ -3104,7 +3156,7 @@ memcpy(d, s, sizeof *d);
 memmove(&a[1], &a[0], 3 * sizeof a[0]);
 ```
 
-Handling: TRACK the pointee type of each argument before its conversion to `void *`, and the size argument. When neither type contains a pointer, the call is a read of the source and a write of the destination. When a type contains a pointer, ACCEPT the call only if both types are the same and the size is a whole number of elements of that type, written as a constant expression in `sizeof` of the type or of the object. Then treat it as a copy of that many elements: each element is a struct copy (BC-EXPR-012), and every owner in every copied source element moves. With an unknown element range, the elements are `Array[...]` and all of them move. REJECT a size that is not a whole number of elements, such as `sizeof s->p` for a struct, because a partial copy leaves fields indeterminate. Also REJECT an unknown size for pointer-bearing types. `memccpy` writes the destination like `memcpy`, so it gets the same checks, with an unknown copied length.
+Handling: TRACK original pointee types, resolved roles, retained origins and the size before `void *` conversion. Pointer-free copies are source reads and destination writes. Pointer-bearing copies require matching types and roles, a known whole-element count and provably disjoint source and destination footprints. Apply recursive role transfer to scalar pointer elements and aggregate subobjects. Reject overlapping pointer-bearing `memmove` until overlapping move semantics exist. Pointer-free `memmove` permits overlap with a summary-local read/write access that does not manufacture two incompatible caller loans. Reject unknown lengths, partial elements and pointer-bearing `memccpy`. Check overwritten destination owners before transferring source obligations. Never erase an obligation through a weak update or unknown range. Copying uninitialized pointer representations can be legal C byte copying. The minimal ownership model deliberately rejects it until it can preserve that state without creating a usable pointer. Flexible-array records need a distinct byte-range rule. Reject their pointer-bearing copies until layout, overwritten tail state and preserved owners are accounted for. A struct assignment's omitted-tail rule must not be applied blindly to `memcpy`.
 
 ### BC-LIB-010 memset and memset_explicit
 
@@ -3129,7 +3181,7 @@ fread(buf, 0, 8, fp);
 size_t n = strxfrm(NULL, s, 0);
 ```
 
-Handling: Every pointer argument is a use, whatever the size argument is, so the `memset` after `free` is rejected (BC-LIFE-013). ACCEPT a zero-size call when every pointer argument is live and assigned, such as the `fread`. The one exception is `strxfrm`, whose first argument may be null when the size is zero (7.26.4.5). Its summary reads `s2`, writes up to `n` bytes of `*s1`, and leaves `*s1` uninit when the result is `n` or more.
+Handling: TRACK every evaluated pointer argument as a use even when the effective byte count is zero. A dead pointer still rejects. Where the function specifies no access for zero count, emit no buffer-content read or write. `fread` and `fwrite` do no data transfer when either size factor is zero. Query forms such as `strxfrm(NULL, s, 0)` and `snprintf(NULL, 0, ...)` require their own nullable summary clause. Null query destinations receive no loan, store or uninitialized effect. Continue to read the source and format arguments. For nonzero `strxfrm`, the destination has mutable access and cannot expose pointer-bearing storage. A result greater than or equal to `n` does not give a valid transformed string.
 
 ### BC-LIB-012 Results that alias an argument
 
@@ -3190,7 +3242,7 @@ free(s);
 strtok(NULL, " ");
 ```
 
-Handling: REJECT `tss_set`, which keeps its pointer in thread-specific storage after the call returns (BC-CALL-012). REJECT `strtok`, `wcstok`, `setvbuf` and `setbuf` until the summary parser supports lifetime bounds. Then TRACK each kept pointer as a lifetime bound to the object that keeps it. For `setvbuf` and `setbuf`, that is `buf LIFETIME_BOUND(stream)` with the stream parameter a MUT_BORROW (BC-LOAN-019). For `strtok`, it is `s LIFETIME_BOUND(return, @strtok)` with `s` a MUT_BORROW, because `strtok` writes null characters into `s` and returns a pointer into it. Every call has `writes(@strtok)` (BC-GLOB-006, BC-GLOB-016). `wcstok` gets a bound from `s` to `return` and to its context argument `ptr`, with `s` a MUT_BORROW.
+Handling: REJECT `strtok`, `wcstok`, `setvbuf` and `setbuf` until the complete retention model exists. A bound alone is insufficient if later hidden uses are omitted. `setvbuf` and `setbuf` retain a mutable loan on a non-null buffer for as long as the stream may use it. Every explicit stream operation and termination flush keeps that loan live. Closing or reopening the stream ends the association after its last possible buffer use. A null buffer creates no retained loan. Do not kill the association merely because the caller stops naming the stream. `strtok` retains loans in hidden state, and continuation calls read that state even with a null first argument. `wcstok` retains the corresponding loan through the context object and must propagate it on continuation calls. Use BC-LIB-030 and BC-LIB-032 for saved-state flows. Keep `tss_set` rejected under BC-CALL-012.
 
 ### BC-LIB-017 FILE streams
 
@@ -3202,7 +3254,9 @@ fclose(f);
 int c = fgetc(f);
 ```
 
-Handling: TRACK `fopen` and `tmpfile` as allocations of the `FILE` class and `fclose` as a drop of that class. Every other stream function borrows the stream. The example uses the stream after close and must be rejected. `freopen` does not consume its stream argument. Its stream parameter accepts an owner, a MUT_BORROW or a standard stream, and the call is a write that invalidates other loans on the stream. The result is the same stream or null. A failed call still closes the stream (7.23.5.4p4), so the caller must use the result as the new handle. `freopen("log.txt", "w", stdout)` is accepted.
+Handling: TRACK `fopen` and `tmpfile` as FILE allocations and `fclose` as their destroy. Closing invalidates stream loans and ends retained-buffer associations after the possible final buffer use, even on a reported close error. Other supported stream operations need stream-access facts. Treat state-changing operations as mutable access to hidden stream state while preserving FILE opacity.
+
+Reject `freopen` until its replacement-handle transition exists. For an OWNER argument, consume the old ownership place and issue one result owner or null. Success returns the old pointer value with the replacement stream state. Failure makes the old handle unusable in the model. Do not infer that a failed close and open leaves a usable old FILE. This rule is conservative about the standard's failure-state limits. It prevents a second owner or a later use through an old alias. Preserve any final retained-buffer use before ending the old association. General BORROW, MUT_BORROW and standard-stream reopen forms remain rejected until a separate stream-identity transition exists. Reopening a standard stream stays rejected until stream-identity facts exist (BC-LIB-018). The filename and mode are evaluated shared reads, with the function-specific null-filename permission.
 
 ### BC-LIB-018 Standard streams
 
@@ -3214,7 +3268,7 @@ stdout = f;
 fclose(stdout);
 ```
 
-Handling: TRACK `stdin`, `stdout` and `stderr` as static BORROWs that cannot be dropped. REJECT assignment to them. Their header declarations need built-in roles, or bchk reports missing roles for them.
+Handling: TRACK the standard streams as host-supplied FILE resources with static borrowed handles. Reject assignment to their library macros or handle places and direct ownership drops through them. Supply built-in roles through the library profile. Functions without an explicit FILE parameter still use the corresponding stream. Examples include `getchar`, `putchar`, `printf`, `scanf`, `puts`, `perror` and wide equivalents when summarized. Closing, reopening and retained buffers require explicit stream-identity support. Until then, standard-stream `freopen` remains rejected under BC-LIB-017. Static handle storage does not keep a caller-supplied automatic buffer alive.
 
 ### BC-LIB-019 FILE by value
 
@@ -3235,7 +3289,7 @@ struct s { int *BORROW p; } v;
 fread(&v, sizeof v, 1, f);
 ```
 
-Handling: REJECT `fread`, `fgets`, `fscanf`, `sscanf` and every other summarized call that writes bytes through a `void *` or `char *` argument when the argument's type before conversion contains a pointer.
+Handling: REJECT any summarized byte or conversion write that could replace pointer-bearing storage without a modelled pointer transition. Apply the guard to the original destination type, including casts and erased `void *` arguments. It covers byte input, formatted input and wide equivalents. Typed scanf destinations also need the conversion-type and role checks in BC-CALL-008. The explicit typed copy and zero-fill models in BC-LIB-009 and BC-LIB-010 are narrow exceptions. An incomplete destination type has unknown containment and cannot use a pointer-free exemption.
 
 ### BC-LIB-021 Conversion functions with endptr
 
@@ -3259,7 +3313,7 @@ static int cmp(const void *BORROW a, const void *BORROW b) { g_arr[0] = 0; retur
 void f(int *MUT_BORROW v, size_t n) { g_arr = v; qsort(v, n, sizeof *v, cmp); }
 ```
 
-Handling: REJECT while no summary exists. A summary requires the callback to be a direct function designator with BORROW parameters, and requires that it does not write pointer-bearing globals. `qsort` moves elements, so it invalidates all element loans and moves owner elements as bytes.
+Handling: REJECT until a callback summary and effect checks exist. The minimal support handles pointer-free element types with a known `sizeof(element)` and direct comparator designators. Require shared element parameters and reject callback writes, drops, reentrant access or forbidden execution properties that conflict with the operation's live resources. Check global effects as well as direct parameter accesses. Do not accept `qsort` permutations of OWNER or MUT_BORROW elements without a separate ownership-preserving permutation model. Keep pointer-bearing elements rejected in the minimal implementation. A bsearch result is a loan on the searched array with the caller's permitted access. A known zero element count performs no comparisons or rearrangement, but evaluated pointer arguments remain uses. Array bounds and the `nmemb * size` extent are external spatial obligations.
 
 ### BC-LIB-023 assert
 
@@ -3269,7 +3323,7 @@ Clause: 7.2.2.1p2
 void f(int *BORROW p) { assert(p != 0); }
 ```
 
-Handling: TRACK the assertion-failure function of the C library, such as `__assert_fail`, as a noreturn summary. ASSUME that verification uses the production setting of `NDEBUG`.
+Handling: TRACK the actual preprocessed assertion expansion. `NDEBUG` is tested each time the header is included. An active assertion evaluates its operand with all ordinary moves, drops and reads. A disabled assertion produces no operand events. A system-header GNU statement-expression wrapper can receive a narrow decoder exception when its shape is verified. Suppress the duplicate unevaluated occurrence inside `sizeof` and decode the evaluated occurrence once. Reject an unmodelled wrapper. Give the implementation's failure helper, such as `__assert_fail`, a complete noreturn summary. Assume the shipped preprocessor configuration matches the checked one under BC-TOOL-005.
 
 ### BC-LIB-024 errno
 
@@ -3279,7 +3333,7 @@ Clause: 7.5
 int e = errno;
 ```
 
-Handling: TRACK `errno` as a static `int` object. On glibc it expands to a call of `__errno_location`, so that function needs a summary that returns a static BORROW.
+Handling: TRACK `errno` as a named mutable scalar place under the single-threaded profile. On glibc, summarize `__errno_location` as returning a MUT_BORROW of that place. A read or write through its result accesses the same origin as other errno effects. This supports `errno = 0` without a shared-borrow write exemption. The underlying thread-local implementation is trusted through the library profile. User thread storage remains rejected by BC-DECL-014.
 
 ### BC-LIB-025 alloca
 
@@ -3312,7 +3366,7 @@ int *BORROW q = kill_dependency(p);
 atomic_thread_fence(memory_order_seq_cst);
 ```
 
-Handling: ACCEPT both under the single-threaded assumption, through a summary with no owner, loan, drop or store. `atomic_thread_fence` has no effect. `kill_dependency` returns its argument with the argument's role and place. An atomic type that contains a pointer, and an atomic builtin with a pointer argument, are rejected through BC-DECL-013.
+Handling: ACCEPT fences under the single-threaded assumption with no temporal effect. `kill_dependency` evaluates its argument and returns that value with the same retained type, role and object identity. An OWNER destination moves it, and a borrow destination applies the ordinary loan conversion. A discarded owner result still leaks. A dangling argument is still a use. This pass-through rule does not grant access to pointer-bearing atomic storage, which remains rejected under BC-DECL-013.
 
 ### BC-LIB-028 Output-buffer functions
 
@@ -3327,7 +3381,7 @@ void f(void) {
 }
 ```
 
-Handling: TRACK a MUT_BORROW write of the destination at the first parameter of `sprintf`, `snprintf`, `vsprintf`, `vsnprintf` and every `strfrom` function. The destination is not moved or owned. The write conflicts with the live shared borrow `r`, so the example must be rejected. Apply BC-EXPR-007 and BC-LIB-020 when the destination's pointee contains a pointer. The variadic arguments follow BC-CALL-008.
+Handling: TRACK a MUT_BORROW write of the destination at the first parameter of `sprintf`, `snprintf`, `vsprintf`, `vsnprintf` and every `strfrom` function. The destination is not moved or owned. `snprintf(NULL, 0, ...)` has no destination write, but still evaluates its format and arguments. Wide output counts wide characters. Keep `v*` variants rejected under BC-CALL-006 until valid `va_list` provenance is modelled. The write conflicts with the live shared borrow `r`, so the example must be rejected. Apply BC-EXPR-007 and BC-LIB-020 when the destination's pointee contains a pointer. The variadic arguments follow BC-CALL-008.
 
 ### BC-LIB-029 Time functions that write a caller object
 
@@ -3338,4 +3392,44 @@ void f(time_t *MUT_BORROW t) { time(t); }
 void g(struct tm *MUT_BORROW tm) { const struct tm *BORROW r = tm; mktime(tm); int s = r->tm_sec; }
 ```
 
-Handling: TRACK a MUT_BORROW of the pointer argument for each of these, with no kept pointer: `mktime` and `timegm` write `*timeptr`, `time` writes `*timer`, `timespec_get` and `timespec_getres` write `*ts`, and `strftime` writes `s`. In `g`, the write conflicts with the live shared borrow `r`, so the read must be rejected. `time(NULL)` is valid.
+Handling: TRACK a MUT_BORROW write of the output object without retention. `mktime` and `timegm` write `*timeptr`, `time` writes a non-null `*timer`, and supported `timespec_get` and `timespec_getres` forms write `*ts`. `strftime` writes its destination. Its format and time input are shared reads. Other timer inputs are also shared reads. In `g`, the write conflicts with the live shared borrow. Permit `time(NULL)` without an output loan. A conditional or failed output does not prove pointer initialization. Keep library types with unmodelled pointer-bearing representation opaque.
+
+### BC-LIB-030 Wide and multibyte state flows
+
+Clause: 7.24.7, 7.24.8, 7.30.1, 7.31.4, 7.31.6
+
+```c
+void f(wchar_t *MUT_BORROW text, wchar_t *BORROW sep) {
+    wchar_t *MUT_BORROW state = NULL;
+    wchar_t *MUT_BORROW token = wcstok(text, sep, &state);
+    token = wcstok(NULL, sep, &state);
+}
+```
+
+Handling: REJECT an unsummarized family. Wide counterparts can reuse verified read, write, alias and whole-element copy rules, with counts in wide elements. Do not require broad library coverage to establish the minimal core. Stateful functions need more than pointer parameter roles. `wcstok` continuation reads the saved context and returns a loan derived from the same source string. The context must retain that source loan. Null input must not produce an unrelated static result. `mbsrtowcs` and `wcsrtombs` read `*src` and can update it to a pointer into the same input or null. Preserve that self-flow and the source lifetime. Their query forms have different write effects. The `mbrtoc*`, `c*rtomb`, narrow multibyte and restartable families need mutable output access and explicit state access. A null state pointer selects hidden library state. Locale changes can invalidate that state. Pointer-backed locale descriptors also need a profile and validity rule. Keep all unsupported forms rejected instead of treating an opaque type or pointer-free result as effect-free.
+
+### BC-LIB-031 Optional bounds-checking interfaces
+
+Clause: Annex K, K.3.1.4, K.3.5, K.3.7, K.3.9
+
+```c
+void f(void *MUT_BORROW dst, const void *BORROW src, rsize_t size) {
+    memcpy_s(dst, size, src, size);
+}
+```
+
+Handling: REJECT Annex K calls until the selected library profile and complete normal and runtime-constraint paths exist. A constraint handler can have arbitrary effects and need not return. Bounds checks do not make that callback temporally safe. Violation paths can also zero a destination or change owner out-parameters. `freopen_s` has distinct constraint-violation, ordinary-failure and success transitions. A constraint violation does not simply consume the old stream like ordinary failure. Restartable conversion variants need source-pointer self-flows as in BC-LIB-030. The minimal plan keeps these APIs outside acceptance. Their absence is a deliberate coverage limit.
+
+### BC-LIB-032 Conditional summary transitions
+
+Clause: 6.5.3.3, 7.1.4, 7.23.5.4, 7.24.3.7
+
+```c
+void f(char *BORROW text) {
+    char *BORROW end = NULL;
+    strtol(text, &end, 10);
+    snprintf(NULL, 0, "%s", end);
+}
+```
+
+Handling: TRACK each supported summary as explicit preconditions, possible transitions and postconditions. The example needs a source-to-end loan and a no-destination-write query form. A fixed parameter role alone cannot express every library contract. Support inherited result roles, named alias sources, nullable modes, retained loans, source-pointer self-flows and separate may-write and must-write outputs where an accepted API requires them. Ordinary evaluated arguments remain uses even in a query or failure path. Datalog instantiates and checks transitions from call, type, literal and recognized branch facts. The extractor must not decide summary conditions or emit a semantic success fact from an unknown runtime result. If the required alternatives are not expressible, reject the call. Do not generalize the limited null-test and constant support into a scalar solver.
