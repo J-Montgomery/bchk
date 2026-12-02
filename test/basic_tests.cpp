@@ -109,3 +109,10 @@ TEST(BannedDecl, PointerFreeAtomicsAndUnionsAreAccepted) {
         {"void @0() { union U { int x; }; }", {}},
     });
 }
+
+TEST(BannedDecl, PointerBearingUnionsAndAtomicsAreRejected) {
+    expectRejected("union U { int *OWNER p; };", "err_banned_decl");
+    expectRejected("typedef union { int *OWNER p; } T;", "err_banned_decl");
+    expectRejected("struct S { union { int *OWNER p; }; };", "err_banned_decl");
+    expectRejected("struct S { _Atomic(int *OWNER) a; };", "err_banned_decl");
+}

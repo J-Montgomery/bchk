@@ -28,6 +28,12 @@ static std::string format_err_ptr_missing_role(const std::array<Sym, 2> &args,
     return std::format("pointer '{}' has no borrow role", in.lookup(args[1]));
 }
 
+static std::string format_err_role_conflict(const std::array<Sym, 2> &args,
+                                            const Interner &in) {
+    return std::format("pointer '{}' has conflicting roles",
+                       in.lookup(args[1]));
+}
+
 static std::string format_err_banned_decl(const std::array<Sym, 2> &args,
                                           const Interner &in) {
     return std::format("unsupported declaration '{}'", in.lookup(args[1]));

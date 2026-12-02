@@ -225,9 +225,11 @@ class FactExtractorVisitor
     void emitVlaSizeEvents(clang::QualType type, Sym point);
 
     void emitTypeEntity(Sym entity, clang::QualType qt, Sym point,
-                        std::string_view name, bool require_role);
-    void collectRoles(Sym entity, clang::QualType qt, unsigned level,
-                      bool require_role);
+                        std::string_view name,
+                        clang::TypeSourceInfo *info = nullptr);
+    void collectRoles(Sym entity, clang::QualType qt, unsigned level);
+    void registerTypeAnnotations(clang::TypeSourceInfo *info);
+    void registerTypeAnnotations(clang::TypeLoc loc);
     void emitTypeBody(clang::QualType qt, Sym type);
     void emitFieldEntity(const clang::FieldDecl *fd);
 
@@ -300,6 +302,7 @@ class FactExtractorVisitor
     std::unordered_map<const clang::FieldDecl *, Sym> field_syms;
     std::unordered_map<const clang::TagDecl *, Sym> tag_syms;
     std::unordered_map<std::string, Sym> type_syms;
+    std::unordered_map<const clang::Type *, std::string> type_annotations;
     std::unordered_map<std::string, Sym> const_values;
     std::unordered_map<const clang::Expr *, Sym> expr_values;
     std::unordered_map<std::string, Sym> child_places;
@@ -313,9 +316,6 @@ class FactExtractorVisitor
     std::unordered_map<Sym, std::unordered_map<std::string, GlobalInfo>>
         static_names;
     std::unordered_map<Sym, std::vector<Sym>> scope_literals;
-    std::unordered_map<Sym, std::vector<Sym>> function_params;
-    std::unordered_map<Sym, Sym> function_returns;
-    std::unordered_set<Sym> seen_functions;
     std::unordered_set<const Stmt *> decoded_stmts;
     std::unordered_set<const VarDecl *> emitted_vars;
     std::unordered_set<Sym> emitted_types;
@@ -324,8 +324,6 @@ class FactExtractorVisitor
     std::unordered_set<Sym> emitted_fields;
     std::unordered_set<const clang::Decl *> annotated_decls;
     std::unordered_map<Sym, std::unordered_map<unsigned, Sym>> role_levels;
-    std::unordered_map<Sym, std::unordered_map<unsigned, bool>> explicit_roles;
-    std::unordered_set<Sym> required_role_entities;
     std::vector<Sym> pending_temps;
     std::vector<PendingAnnotation> pending;
     std::uint64_t value_seq = 0;
@@ -370,7 +368,8 @@ bool FactExtractorVisitor::VisitVarDecl(VarDecl *vd) {
         (hasStaticStorage(vd) || vd->hasExternalStorage())) {
         const Sym point = declPoint(vd, "decl");
         emitTypeEntity(place, vd->getType(), point,
-                       std::string(interner.lookup(place)), true);
+                       std::string(interner.lookup(place)),
+                       vd->getTypeSourceInfo());
         declForm(place, vd);
         const FunctionDecl *owner =
             clang::dyn_cast<FunctionDecl>(vd->getDeclContext());
@@ -383,7 +382,15 @@ bool FactExtractorVisitor::VisitRecordDecl(RecordDecl *rd) {
     if (rd->isImplicit()) {
         return true;
     }
-    typeSym(context.getRecordType(rd));
+    const Sym type = typeSym(context.getRecordType(rd));
+    if (rd->isThisDeclarationADefinition() && isUserCode(rd)) {
+        std::string name = rd->getNameAsString();
+        if (name.empty()) {
+            name = rd->isUnion() ? "<anonymous union>" : "<anonymous struct>";
+        }
+        facts.type_decl.push_back(
+            {type, declPoint(rd, "tag"), interner.intern(name)});
+    }
     return true;
 }
 
@@ -405,10 +412,12 @@ bool FactExtractorVisitor::VisitTypedefDecl(TypedefDecl *td) {
                          ":" + std::to_string(++entity_seq));
     interner.set_display(alias, name);
     const Sym point = declPoint(td, "typedef");
+    facts.decl_provenance.push_back({alias, interner.intern(provenance(td))});
     facts.decl_written_type.push_back(
         {alias, typeSym(td->getUnderlyingType())});
     facts.typedef_type.push_back({alias, typeSym(td->getUnderlyingType())});
-    emitTypeEntity(alias, td->getUnderlyingType(), point, name, false);
+    emitTypeEntity(alias, td->getUnderlyingType(), point, name,
+                   td->getTypeSourceInfo());
     collectAnnotations(td, alias, nullptr, point);
     return true;
 }
@@ -456,7 +465,7 @@ Sym FactExtractorVisitor::functionSym(const FunctionDecl *fd) {
     }
     const std::string name = canon->getNameAsString();
     Sym sym = -1;
-    if (canon->getFormalLinkage() == clang::ExternalLinkage) {
+    if (canon->getFormalLinkage() == clang::Linkage::External) {
         sym = interner.intern("fn:" + name);
     } else {
         sym = interner.freshen("fn:tu" + std::to_string(tu_id) + ":" + name +
@@ -480,11 +489,11 @@ Sym FactExtractorVisitor::returnEntity(Sym fn) {
 
 static std::string linkageName(clang::Linkage linkage) {
     switch (linkage) {
-    case clang::ExternalLinkage:
+    case clang::Linkage::External:
         return "external";
-    case clang::InternalLinkage:
+    case clang::Linkage::Internal:
         return "internal";
-    case clang::NoLinkage:
+    case clang::Linkage::None:
         return "none";
     default:
         return "other";
@@ -509,7 +518,6 @@ static std::string functionForm(const FunctionDecl *fd) {
 
 void FactExtractorVisitor::handleFunction(const FunctionDecl *fd) {
     const Sym fn = functionSym(fd);
-    seen_functions.insert(fn);
     const Sym point = declPoint(fd, "fn-decl");
     const std::string provenance_name = provenance(fd);
     facts.decl_provenance.push_back({fn, interner.intern(provenance_name)});
@@ -530,13 +538,11 @@ void FactExtractorVisitor::handleFunction(const FunctionDecl *fd) {
 
     const clang::QualType return_type = fd->getReturnType();
     const Sym ret = returnEntity(fn);
-    function_returns[fn] = ret;
     facts.fn_return_entity.push_back({fn, ret});
     facts.fn_return_type.push_back({fn, typeSym(return_type)});
     facts.decl_written_type.push_back({ret, typeSym(return_type)});
     facts.decl_adjusted_type.push_back({ret, typeSym(return_type)});
-    emitTypeEntity(ret, return_type, point, "return",
-                   provenance(fd) != "system");
+    emitTypeEntity(ret, return_type, point, "return", fd->getTypeSourceInfo());
 
     for (unsigned i = 0; i < fd->getNumParams(); ++i) {
         const clang::ParmVarDecl *param = fd->getParamDecl(i);
@@ -544,14 +550,13 @@ void FactExtractorVisitor::handleFunction(const FunctionDecl *fd) {
         const Sym index = interner.intern("arg:" + std::to_string(i));
         facts.fn_param.push_back({fn, index, place});
         facts.param_idx.push_back({fn, index, place});
-        function_params[fn].push_back(place);
         const Sym param_point = declPoint(param, "param-decl");
         std::string param_name = param->getNameAsString();
         if (param_name.empty()) {
             param_name = "<unnamed parameter " + std::to_string(i) + ">";
         }
         emitTypeEntity(place, param->getType(), param_point, param_name,
-                       provenance(fd) != "system");
+                       param->getTypeSourceInfo());
         collectAnnotations(param, place, fd, param_point);
         if (param->isKNRPromoted()) {
             facts.knr_promoted.push_back({place, fn});
@@ -727,7 +732,7 @@ Sym FactExtractorVisitor::placeForVar(const VarDecl *vd) {
     }
     if (place < 0) {
         if (vd->hasGlobalStorage() &&
-            vd->getFormalLinkage() == clang::ExternalLinkage &&
+            vd->getFormalLinkage() == clang::Linkage::External &&
             vd->isFileVarDecl()) {
             place = interner.intern("var:" + name);
         } else {
@@ -753,7 +758,7 @@ Sym FactExtractorVisitor::placeForVar(const VarDecl *vd) {
     declForm(place, vd);
     if (!clang::isa<clang::ParmVarDecl>(vd)) {
         emitTypeEntity(place, vd->getType(), point, name,
-                       provenance(vd) != "system");
+                       vd->getTypeSourceInfo());
     }
     const FunctionDecl *owner_fn =
         clang::dyn_cast<FunctionDecl>(vd->getDeclContext());
@@ -864,8 +869,7 @@ void FactExtractorVisitor::emitFieldEntity(const clang::FieldDecl *fd) {
     facts.decl_adjusted_type.push_back({sym, typeSym(fd->getType())});
     facts.decl_form.push_back({sym, interner.intern("field")});
     facts.decl_provenance.push_back({sym, interner.intern(provenance(fd))});
-    emitTypeEntity(sym, fd->getType(), point, display,
-                   provenance(fd) != "system");
+    emitTypeEntity(sym, fd->getType(), point, display, fd->getTypeSourceInfo());
     collectAnnotations(fd, sym, nullptr, point);
 }
 
@@ -1084,21 +1088,50 @@ void FactExtractorVisitor::emitTypeBody(clang::QualType qt, Sym type) {
 
 void FactExtractorVisitor::emitTypeEntity(Sym entity, clang::QualType qt,
                                           Sym point, std::string_view name,
-                                          bool require_role) {
+                                          clang::TypeSourceInfo *info) {
     facts.decl_point.push_back({entity, point});
     if (!name.empty()) {
         facts.decl_name.push_back({entity, interner.intern(name)});
     }
-    collectRoles(entity, qt, 0, require_role);
+    registerTypeAnnotations(info);
+    collectRoles(entity, qt, 0);
+}
+
+void FactExtractorVisitor::registerTypeAnnotations(
+    clang::TypeSourceInfo *info) {
+    if (info != nullptr) {
+        registerTypeAnnotations(info->getTypeLoc());
+    }
+}
+
+void FactExtractorVisitor::registerTypeAnnotations(clang::TypeLoc loc) {
+    for (unsigned guard = 0; guard < 64 && !loc.isNull(); ++guard) {
+        if (const auto attributed = loc.getAs<clang::AttributedTypeLoc>();
+            !attributed.isNull()) {
+#if LLVM_VERSION_MAJOR >= 16
+            if (const auto *annotation =
+                    clang::dyn_cast_or_null<clang::AnnotateTypeAttr>(
+                        attributed.getAttr())) {
+                type_annotations.insert_or_assign(
+                    attributed.getTypePtr(), annotation->getAnnotation().str());
+            }
+#endif
+            loc = attributed.getModifiedLoc();
+            continue;
+        }
+        if (const auto alias = loc.getAs<clang::TypedefTypeLoc>();
+            !alias.isNull()) {
+            registerTypeAnnotations(
+                alias.getTypedefNameDecl()->getTypeSourceInfo());
+        }
+        loc = loc.getNextTypeLoc();
+    }
 }
 
 void FactExtractorVisitor::collectRoles(Sym entity, clang::QualType qt,
-                                        unsigned level, bool require_role) {
+                                        unsigned level) {
     if (qt.isNull()) {
         return;
-    }
-    if (require_role) {
-        required_role_entities.insert(entity);
     }
 
     std::string role;
@@ -1107,24 +1140,21 @@ void FactExtractorVisitor::collectRoles(Sym entity, clang::QualType qt,
     clang::QualType current = qt;
     for (unsigned guard = 0; guard < 64 && !current.isNull(); ++guard) {
         if (const auto *attributed = current->getAs<clang::AttributedType>()) {
-#if LLVM_VERSION_MAJOR >= 16
-            if (const auto *annotation =
-                    clang::dyn_cast<clang::AnnotateTypeAttr>(
-                        attributed->getAttr())) {
-                const std::string text = annotation->getAnnotation().str();
+            if (const auto found = type_annotations.find(attributed);
+                found != type_annotations.end()) {
+                const std::string &text = found->second;
                 const clang::QualType modified = attributed->getModifiedType();
                 const bool pointer_target =
                     !modified.isNull() && modified->isPointerType() &&
                     !modified->getPointeeType()->isFunctionType();
-                if (const char *found = roleFromTag(text);
-                    found != nullptr && pointer_target) {
-                    role = found;
+                if (const char *role_name = roleFromTag(text);
+                    role_name != nullptr && pointer_target) {
+                    role = role_name;
                     has_role = true;
                 } else {
                     other.push_back(text);
                 }
             }
-#endif
             current = attributed->getModifiedType();
             continue;
         }
@@ -1145,7 +1175,7 @@ void FactExtractorVisitor::collectRoles(Sym entity, clang::QualType qt,
             continue;
         }
         if (const auto *type_of = current->getAs<clang::TypeOfType>()) {
-            current = type_of->getUnderlyingType();
+            current = type_of->getUnmodifiedType();
             continue;
         }
         if (const auto *type_of_expr =
@@ -1167,8 +1197,7 @@ void FactExtractorVisitor::collectRoles(Sym entity, clang::QualType qt,
         const Sym type = typeSym(current);
         facts.pointer_level.push_back({entity, index, type});
         role_levels[entity][level] = type;
-        collectRoles(entity, decayed->getPointeeType(), level + 1,
-                     require_role);
+        collectRoles(entity, decayed->getPointeeType(), level + 1);
         return;
     }
     if (const auto *pointer = current->getAs<clang::PointerType>()) {
@@ -1178,24 +1207,22 @@ void FactExtractorVisitor::collectRoles(Sym entity, clang::QualType qt,
             facts.pointer_level.push_back({entity, index, type});
             role_levels[entity][level] = type;
             if (has_role) {
-                explicit_roles[entity][level] = true;
                 facts.pointer_role.push_back(
                     {entity, index, interner.intern(role)});
             }
-            collectRoles(entity, pointer->getPointeeType(), level + 1,
-                         require_role);
+            collectRoles(entity, pointer->getPointeeType(), level + 1);
             return;
         }
-        collectRoles(entity, pointer->getPointeeType(), level, require_role);
+        collectRoles(entity, pointer->getPointeeType(), level);
         return;
     }
     if (const auto *array =
             clang::dyn_cast<clang::ArrayType>(current.getTypePtr())) {
-        collectRoles(entity, array->getElementType(), level, require_role);
+        collectRoles(entity, array->getElementType(), level);
         return;
     }
     if (const auto *atomic = current->getAs<clang::AtomicType>()) {
-        collectRoles(entity, atomic->getValueType(), level, require_role);
+        collectRoles(entity, atomic->getValueType(), level);
         return;
     }
 }
@@ -1833,7 +1860,7 @@ Sym FactExtractorVisitor::compoundPlace(const clang::CompoundLiteralExpr *lit) {
     facts.place_type.push_back({place, typeSym(lit->getType())});
     place_types[place] = lit->getType();
     const Points points = mintPoints(lit);
-    emitTypeEntity(place, lit->getType(), points.start, "", false);
+    emitTypeEntity(place, lit->getType(), points.start, "");
     emitInitializer(place, lit->getType(), lit->getInitializer(), points.start,
                     lit->isFileScope());
     if (!lit->isFileScope()) {
@@ -2363,7 +2390,12 @@ Sym FactExtractorVisitor::emitCast(Sym source, const clang::CastExpr *cast) {
     facts.value_cast.push_back({value, source,
                                 interner.intern(cast->getCastKindName()),
                                 typeSym(cast->getType())});
-    emitTypeEntity(value, cast->getType(), mintPoints(cast).start, "", false);
+    clang::TypeSourceInfo *written = nullptr;
+    if (const auto *explicit_cast =
+            clang::dyn_cast<clang::ExplicitCastExpr>(cast)) {
+        written = explicit_cast->getTypeInfoAsWritten();
+    }
+    emitTypeEntity(value, cast->getType(), mintPoints(cast).start, "", written);
     return value;
 }
 
@@ -2389,8 +2421,10 @@ Sym FactExtractorVisitor::decodeExpr(const clang::Expr *expr,
     Sym value = -1;
 
     if (const auto *paren = clang::dyn_cast<clang::ParenExpr>(e)) {
+        linkChild(paren->getSubExpr(), points.start);
         value = valueOfExpr(paren->getSubExpr());
     } else if (const auto *constant = clang::dyn_cast<clang::ConstantExpr>(e)) {
+        linkChild(constant->getSubExpr(), points.start);
         value = valueOfExpr(constant->getSubExpr());
     } else if (const auto *reference = clang::dyn_cast<clang::DeclRefExpr>(e)) {
         const clang::ValueDecl *decl = reference->getDecl();
@@ -2592,6 +2626,7 @@ Sym FactExtractorVisitor::decodeExpr(const clang::Expr *expr,
         facts.value_call.push_back({value, invocation});
     } else if (const auto *cast = clang::dyn_cast<clang::CastExpr>(e)) {
         const clang::Expr *sub = cast->getSubExpr();
+        linkChild(sub, points.start);
         switch (cast->getCastKind()) {
         case clang::CK_ArrayToPointerDecay: {
             const Sym place = placeOfExpr(sub);
@@ -2599,7 +2634,6 @@ Sym FactExtractorVisitor::decodeExpr(const clang::Expr *expr,
             if (place >= 0) {
                 facts.value_decay.push_back({value, place, points.start});
             }
-            linkChild(sub, points.start);
             break;
         }
         case clang::CK_FunctionToPointerDecay: {
@@ -2958,10 +2992,6 @@ Sym FactExtractorVisitor::resolveTarget(const PendingAnnotation &entry,
 
 namespace {
 
-bool identifierStart(unsigned char c) {
-    return std::isalpha(c) != 0 || c == '_' || c >= 0x80;
-}
-
 bool identifierPart(unsigned char c) {
     return std::isalnum(c) != 0 || c == '_' || c >= 0x80;
 }
@@ -3204,40 +3234,18 @@ void FactExtractorVisitor::finish() {
             emitZeroInitializer(pending.place, vd->getType(), pending.entry);
         }
     }
-    std::unordered_set<Sym> unannotated;
-    for (const Sym entity : required_role_entities) {
-        const auto levels = role_levels.find(entity);
-        if (levels == role_levels.end() ||
-            levels->second.find(0) == levels->second.end()) {
-            continue;
-        }
-        const auto roles = explicit_roles.find(entity);
-        if (roles == explicit_roles.end() ||
-            roles->second.find(0) == roles->second.end() ||
-            !roles->second.at(0)) {
-            facts.pointer_level_unannotated.push_back(
-                {entity, interner.intern("level:0")});
-            unannotated.insert(entity);
-        }
-    }
-    for (const Sym fn : seen_functions) {
-        bool needs = false;
-        if (const auto found = function_params.find(fn);
-            found != function_params.end()) {
-            for (const Sym place : found->second) {
-                if (unannotated.find(place) != unannotated.end()) {
-                    needs = true;
-                }
+    std::unordered_set<unsigned> emitted_levels;
+    for (const auto &[entity, levels] : role_levels) {
+        (void)entity;
+        for (const auto &[level, type] : levels) {
+            (void)type;
+            if (level == 0 || !emitted_levels.insert(level).second) {
+                continue;
             }
-        }
-        if (const auto found = function_returns.find(fn);
-            found != function_returns.end()) {
-            if (unannotated.find(found->second) != unannotated.end()) {
-                needs = true;
-            }
-        }
-        if (needs) {
-            facts.fn_needs_contract.push_back({fn});
+            const Sym inner = interner.intern("level:" + std::to_string(level));
+            const Sym outer =
+                interner.intern("level:" + std::to_string(level - 1));
+            facts.level_succ.push_back({inner, outer});
         }
     }
     resolvePending();

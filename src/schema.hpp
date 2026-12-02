@@ -20,7 +20,6 @@
     X(fn_inline, 1)                                                            \
     X(fn_linkage, 2)                                                           \
     X(fn_unchecked, 2)                                                         \
-    X(fn_needs_contract, 1)                                                    \
     X(fn_allowed_builtin, 1)                                                   \
     X(fn_param, 3)                                                             \
     X(param_entry, 3)                                                          \
@@ -66,7 +65,7 @@
     X(local_var, 2)                                                            \
     X(pointer_level, 3)                                                        \
     X(pointer_role, 3)                                                         \
-    X(pointer_level_unannotated, 2)                                            \
+    X(level_succ, 2)                                                           \
     X(entity_annotation, 2)                                                    \
     X(decl_point, 2)                                                           \
     X(decl_name, 2)                                                            \
@@ -75,6 +74,7 @@
     X(decl_written_type, 2)                                                    \
     X(decl_adjusted_type, 2)                                                   \
     X(type_kind, 2)                                                            \
+    X(type_decl, 3)                                                            \
     X(type_pointee, 2)                                                         \
     X(type_element, 2)                                                         \
     X(type_array_size, 3)                                                      \
@@ -95,11 +95,23 @@
     X(lifetime_end, 2)                                                         \
     X(assume_init, 1)
 
+#define BCHK_DERIVED_RELATIONS(X)                                              \
+    X(role_resolved, 3)                                                        \
+    X(role_declared, 2)                                                        \
+    X(role_present, 2)                                                         \
+    X(role_conflict, 2)                                                        \
+    X(role_required, 1)                                                        \
+    X(user_decl, 1)                                                            \
+    X(contains_pointer, 1)                                                     \
+    X(banned_type, 1)                                                          \
+    X(needs_contract, 1)
+
 #define BCHK_ERR_RELATIONS(X)                                                  \
     X(err_unverified, 2)                                                       \
     X(err_unbodied_fn, 2)                                                      \
     X(err_banned_decl, 2)                                                      \
     X(err_ptr_missing_role, 2)                                                 \
+    X(err_role_conflict, 2)                                                    \
     X(err_internal, 2)                                                         \
     X(err_extract, 2)                                                          \
     X(err_unchecked, 2)                                                        \
