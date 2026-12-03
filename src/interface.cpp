@@ -203,6 +203,13 @@ static std::string format_err_out_slot(const std::array<Sym, 2> &args,
                        in.lookup(args[1]));
 }
 
+static std::string format_err_effect_uncovered(const std::array<Sym, 2> &args,
+                                               const Interner &in) {
+    return std::format(
+        "inferred effect is not covered by the declaration: {}",
+        in.lookup(args[1]));
+}
+
 static std::string format_err_unbound_ptr(const std::array<Sym, 2> &args,
                                           const Interner &in) {
     return std::format("unbound ptr: {}", in.lookup(args[1]));
@@ -344,7 +351,8 @@ ExtractedFactSet generateFacts(clang::tooling::ClangTool &tool) {
     ExtractedFactSet result = {};
 
     tool.appendArgumentsAdjuster(clang::tooling::getInsertArgumentAdjuster(
-        {"-fsyntax-only", "-DBCHK_ANNOTATIONS=1"},
+        {"-fsyntax-only", "-DBCHK_ANNOTATIONS=1",
+         "-Werror=unknown-attributes", "-Werror=ignored-attributes"},
         clang::tooling::ArgumentInsertPosition::BEGIN));
 
     FactExtractorFactory factory(result.interner, result.facts,
@@ -371,7 +379,8 @@ void generateSummaryFacts(ExtractedFactSet &result,
     clang::tooling::FixedCompilationDatabase compilations(directory, args);
     clang::tooling::ClangTool tool(compilations, paths);
     tool.appendArgumentsAdjuster(clang::tooling::getInsertArgumentAdjuster(
-        {"-fsyntax-only", "-DBCHK_ANNOTATIONS=1", "-x", "c"},
+        {"-fsyntax-only", "-DBCHK_ANNOTATIONS=1", "-x", "c",
+         "-Werror=unknown-attributes", "-Werror=ignored-attributes"},
         clang::tooling::ArgumentInsertPosition::BEGIN));
 
     FactExtractorFactory factory(result.interner, result.facts,

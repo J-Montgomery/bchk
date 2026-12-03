@@ -387,6 +387,40 @@ TEST(GlobalEffects, EffectConflictsWithAliasedArgument) {
                    "err_mut_conflict");
 }
 
+TEST(Inference, InferredEffectReachesCallers) {
+    expectRejected("int counter;"
+                   "void bump(void) { counter++; }"
+                   "void f(void) { int *MUT_BORROW p = &counter;"
+                   " *p = 1; bump(); *p = 2; }",
+                   "err_mut_conflict");
+}
+
+TEST(Inference, DeclaredEffectMustCoverBody) {
+    expectRejected("int counter;"
+                   "GLOBALS(reads(counter)) void tick(void) { counter = 0; }",
+                   "err_effect_uncovered");
+}
+
+TEST(Inference, WiderDeclaredEffectIsAccepted) {
+    expectSafe("int counter;"
+               "GLOBALS(writes(counter)) int peek(void) { return counter; }");
+}
+
+TEST(Inference, MemberEffects) {
+    expectSafe("struct S { int a; int b; } g;"
+               "GLOBALS(writes(g.a)) void set_a(void) { g.a = 1; }");
+    expectRejected("struct S { int a; int b; } g;"
+                   "GLOBALS(writes(g.b)) void set_a(void) { g.a = 1; }",
+                   "err_effect_uncovered");
+}
+
+TEST(Inference, CalleeEffectsPropagate) {
+    expectRejected("int counter;"
+                   "void bump(void) { counter++; }"
+                   "GLOBALS(reads(counter)) void outer(void) { bump(); }",
+                   "err_effect_uncovered");
+}
+
 TEST(BannedDecl, ThreadStorageIsRejected) {
     expectCases({
         {"_Thread_local int @;", {"err_banned_decl"}},

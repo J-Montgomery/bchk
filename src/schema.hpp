@@ -3,6 +3,7 @@
 #define BCHK_RELATIONS(X)                                                      \
     X(point, 1)                                                                \
     X(point_phase, 2)                                                          \
+    X(point_fn, 2)                                                             \
     X(cfg_edge, 2)                                                             \
     X(eval_edge, 2)                                                            \
     X(full_expr_end, 1)                                                        \
@@ -127,7 +128,24 @@
     X(contract_slot, 2)                                                        \
     X(null_value, 1)                                                           \
     X(address_value, 1)                                                        \
-    X(call_effect, 3)                                                          \
+    X(call_read, 2)                                                            \
+    X(call_exclusive, 2)                                                       \
+    X(call_return, 2)                                                          \
+    X(declared_read, 2)                                                        \
+    X(declared_write, 2)                                                       \
+    X(declared_drop, 2)                                                        \
+    X(declared_return, 2)                                                      \
+    X(inferred_read, 2)                                                        \
+    X(inferred_write, 2)                                                       \
+    X(inferred_drop, 2)                                                        \
+    X(effective_read, 2)                                                       \
+    X(effective_write, 2)                                                      \
+    X(effective_drop, 2)                                                       \
+    X(effective_return, 2)                                                     \
+    X(has_declared_effect, 1)                                                  \
+    X(effect_covered_read, 2)                                                  \
+    X(effect_covered_write, 2)                                                 \
+    X(effect_covered_drop, 2)                                                  \
     X(call_shared, 2)                                                          \
     X(call_mutable, 2)                                                         \
     X(slot_has_value, 2)                                                       \
@@ -226,4 +244,5 @@
     X(err_summary_conflict, 2)                                                 \
     X(err_out_occupied, 2)                                                     \
     X(err_out_slot, 2)                                                         \
+    X(err_effect_uncovered, 2)                                                 \
     X(err_unbound_ptr, 2)

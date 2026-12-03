@@ -1310,6 +1310,9 @@ Sym FactExtractorVisitor::mintPoint(std::string_view label, const Stmt *stmt,
     facts.point.push_back({point});
     facts.point_phase.push_back(
         {point, interner.intern(start ? "start" : "mid")});
+    if (current_fn_sym >= 0) {
+        facts.point_fn.push_back({point, current_fn_sym});
+    }
     if (stmt != nullptr) {
         recordLoc(point, stmt->getSourceRange());
     }
