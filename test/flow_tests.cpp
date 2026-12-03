@@ -917,3 +917,20 @@ TEST(FlowCompound, FileScopeCompoundLiteralIsAccepted) {
     expectSafe("int *BORROW p = (int[]){2, 4};"
                "void f(void) { int v = p[0]; (void)v; }");
 }
+
+TEST(FlowNoreturn, NoreturnFallthroughIsRejected) {
+    expectRejected("[[noreturn]] void die(void) { }", "err_noreturn");
+}
+
+TEST(FlowNoreturn, NoreturnReturnIsRejected) {
+    expectRejected("[[noreturn]] void die(void) { return; }", "err_noreturn");
+}
+
+TEST(FlowNoreturn, NoreturnInfiniteLoopIsAccepted) {
+    expectSafe("[[noreturn]] void die(void) { for (;;) { } }");
+}
+
+TEST(FlowNoreturn, NoreturnCallIsAccepted) {
+    expectSafe("void abort(void) __attribute__((noreturn));"
+               "[[noreturn]] void die(void) { abort(); }");
+}

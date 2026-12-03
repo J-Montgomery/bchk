@@ -3006,6 +3006,7 @@ Sym FactExtractorVisitor::decodeExpr(const clang::Expr *expr,
         }
     } else if (const auto *call = clang::dyn_cast<clang::CallExpr>(e)) {
         const Sym invocation = freshValue("call");
+        facts.value_point.push_back({invocation, points.mid});
         const FunctionDecl *direct = call->getDirectCallee();
         if (direct != nullptr) {
             const std::string name = direct->getNameAsString();
@@ -3014,6 +3015,9 @@ Sym FactExtractorVisitor::decodeExpr(const clang::Expr *expr,
             }
             if (name == "__builtin_unreachable" || name == "__builtin_trap") {
                 facts.fn_allowed_builtin.push_back({functionSym(direct)});
+                facts.call_noreturn.push_back({invocation});
+            }
+            if (direct->isNoReturn()) {
                 facts.call_noreturn.push_back({invocation});
             }
             facts.fn_call.push_back(
@@ -3323,6 +3327,7 @@ void FactExtractorVisitor::checkAttributes(const clang::Decl *decl, Sym entity,
     case clang::attr::Unused:
     case clang::attr::Aligned:
     case clang::attr::Restrict:
+    case clang::attr::Builtin:
         return;
     default:
         break;

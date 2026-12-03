@@ -104,6 +104,12 @@ static std::string format_err_static_borrow_esc(const std::array<Sym, 2> &args,
     return std::format("Static borrow esc: {}", in.lookup(args[1]));
 }
 
+static std::string format_err_noreturn(const std::array<Sym, 2> &args,
+                                       const Interner &in) {
+    return std::format("noreturn function can return: {}",
+                       in.lookup(args[1]));
+}
+
 static std::string format_err_unsupported(const std::array<Sym, 2> &args,
                                           const Interner &in) {
     return std::format("unsupported construct: {}", in.lookup(args[1]));

@@ -248,6 +248,14 @@ void buildErrorRules(Database &db, Interner &interner) {
             db.flow_edge(From, To) <= db.cfg_edge(From, To));
     DL_RULE(db.query, (From, To),
             db.flow_edge(From, To) <= db.eval_edge(From, To));
+    DL_RULE(db.query, (Exit, Fn),
+            db.reaches_exit(Exit) <= db.fn_exit(Fn, Exit));
+    DL_RULE(db.query, (Point, Next, Value),
+            db.noreturn_edge(Point, Next) <= db.value_point(Value, Point),
+            db.call_noreturn(Value), db.cfg_edge(Point, Next));
+    DL_RULE(db.query, (Point, Next),
+            db.reaches_exit(Point) <= db.cfg_edge(Point, Next),
+            db.reaches_exit(Next), !db.noreturn_edge(Point, Next));
 
     DL_RULE(db.query, (Place, Kind),
             db.known_place(Place) <= db.place_storage(Place, Kind));
@@ -1007,6 +1015,9 @@ void buildErrorRules(Database &db, Interner &interner) {
             db.err_unsupported(Point, Place) <=
                 db.compound_escape(Value), db.value_compound(Value, Place),
             db.value_point(Value, Point));
+    DL_RULE(db.query, (Entry, Fn),
+            db.err_noreturn(Entry, Fn) <= db.fn_noreturn(Fn),
+            db.fn_entry(Fn, Entry), db.reaches_exit(Entry));
 
     DL_RULE(db.query, (Parent, Name, First, Second, FirstIndex, SecondIndex,
                       Kind, WritePoint, Place, AccessPoint, Other),
@@ -1108,6 +1119,9 @@ void buildErrorRules(Database &db, Interner &interner) {
     DL_RULE(db.query, (Point, Reason),
             db.err_unverified(Point, Reason) <=
                 db.err_unsupported(Point, Reason));
+    DL_RULE(db.query, (Point, Reason),
+            db.err_unverified(Point, Reason) <=
+                db.err_noreturn(Point, Reason));
 }
 
 }
