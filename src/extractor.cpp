@@ -594,7 +594,9 @@ static std::string functionForm(const FunctionDecl *fd) {
         return "knr_definition";
     }
     if (fd->isInlineSpecified()) {
-        return "inline_definition";
+        return fd->getStorageClass() == clang::SC_Extern
+                   ? "extern_inline_definition"
+                   : "inline_definition";
     }
     return "definition";
 }
@@ -3234,6 +3236,7 @@ Sym FactExtractorVisitor::decodeExpr(const clang::Expr *expr,
         } else if (const auto *fd = clang::dyn_cast<FunctionDecl>(decl)) {
             value = freshValue("function");
             facts.value_addr.push_back({value, functionSym(fd), points.start});
+            facts.value_fn.push_back({value, functionSym(fd)});
         } else if (const auto *constant_decl =
                        clang::dyn_cast<clang::EnumConstantDecl>(decl)) {
             value = constValue("enum");
@@ -3414,15 +3417,22 @@ Sym FactExtractorVisitor::decodeExpr(const clang::Expr *expr,
                 {invocation, functionSym(direct), points.start});
         } else {
             facts.indirect_call.push_back({invocation, points.start});
+            fail(points.start, "call through a function pointer");
             valueOfExpr(call->getCallee());
         }
         facts.sequencing.push_back(
             {invocation, interner.intern("unsequenced")});
+        const unsigned fixed_params =
+            direct != nullptr ? direct->getNumParams() : 0;
+        const bool variadic = direct != nullptr && direct->isVariadic();
         for (unsigned i = 0; i < call->getNumArgs(); ++i) {
             const clang::Expr *arg = call->getArg(i);
             const Sym arg_value = valueOfExpr(arg);
             const Sym index = argIndexSym(interner, i);
             facts.call_arg.push_back({invocation, index, arg_value});
+            if (variadic && i >= fixed_params) {
+                facts.call_vararg.push_back({invocation, index});
+            }
             facts.operand.push_back({invocation, arg_value, index});
             const clang::Expr *stripped = arg->IgnoreParenImpCasts();
             Sym arg_place = placeOfExpr(arg);
@@ -3479,6 +3489,13 @@ Sym FactExtractorVisitor::decodeExpr(const clang::Expr *expr,
             value = freshValue("function");
             if (place >= 0) {
                 facts.value_addr.push_back({value, place, points.start});
+            }
+            if (const auto *reference = clang::dyn_cast<clang::DeclRefExpr>(
+                    sub->IgnoreParenImpCasts())) {
+                if (const auto *fd = clang::dyn_cast<clang::FunctionDecl>(
+                        reference->getDecl())) {
+                    facts.value_fn.push_back({value, functionSym(fd)});
+                }
             }
             break;
         }
@@ -3726,6 +3743,8 @@ void FactExtractorVisitor::collectAnnotations(const clang::Decl *decl,
                        text.starts_with("bc_init(") ||
                        text.starts_with("bc_may_init(") ||
                        text.starts_with("bc_retain(") ||
+                       text.starts_with("bc_invoke(") ||
+                       text.starts_with("bc_invalidate(") ||
                        text.starts_with("bc_byte_copy(") ||
                        text.starts_with("bc_byte_fill(")) {
                 if (fn == nullptr || !clang::isa<FunctionDecl>(decl)) {
@@ -3889,8 +3908,12 @@ void FactExtractorVisitor::parseParamClause(const PendingAnnotation &entry,
             facts.fn_init.push_back({fn, index});
         } else if (head == "bc_may_init") {
             facts.fn_may_init.push_back({fn, index});
-        } else {
+        } else if (head == "bc_retain") {
             facts.fn_retain.push_back({fn, index});
+        } else if (head == "bc_invoke") {
+            facts.fn_invoke.push_back({fn, index});
+        } else {
+            facts.fn_invalidate.push_back({fn, index});
         }
     }
 }
@@ -4232,6 +4255,10 @@ void FactExtractorVisitor::resolvePending() {
             parseParamClause(entry, "bc_may_init");
         } else if (entry.text.starts_with("bc_retain(")) {
             parseParamClause(entry, "bc_retain");
+        } else if (entry.text.starts_with("bc_invoke(")) {
+            parseParamClause(entry, "bc_invoke");
+        } else if (entry.text.starts_with("bc_invalidate(")) {
+            parseParamClause(entry, "bc_invalidate");
         } else if (entry.text.starts_with("bc_byte_copy(")) {
             parseByteOp(entry, "bc_byte_copy");
         } else if (entry.text.starts_with("bc_byte_fill(")) {

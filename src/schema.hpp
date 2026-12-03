@@ -38,6 +38,8 @@
     X(fn_lifetime_bound, 3)                                                    \
     X(fn_global_effect, 3)                                                     \
     X(fn_destroy, 1)                                                           \
+    X(fn_invoke, 2)                                                            \
+    X(fn_invalidate, 2)                                                        \
     X(fn_return_entity, 2)                                                     \
     X(fn_return_type, 2)                                                       \
     X(fn_call, 3)                                                              \
@@ -46,6 +48,7 @@
     X(call_arg_place, 3)                                                       \
     X(call_arg_nonaddress, 2)                                                  \
     X(call_arg_address, 2)                                                     \
+    X(call_vararg, 2)                                                          \
     X(call_store_place, 3)                                                     \
     X(fn_byte_arg, 3)                                                          \
     X(fn_byte_kind, 2)                                                         \
@@ -69,6 +72,7 @@
     X(value_call, 2)                                                           \
     X(value_select, 4)                                                         \
     X(value_unknown, 2)                                                        \
+    X(value_fn, 2)                                                             \
     X(value_sizeof, 2)                                                         \
     X(value_compound, 2)                                                       \
     X(place_type, 2)                                                           \
@@ -218,6 +222,7 @@
     X(write_at, 2)                                                             \
     X(access_at, 2)                                                            \
     X(place_overlap, 2)                                                        \
+    X(indexed_path, 2)                                                         \
     X(deref_base, 2)                                                           \
     X(union_place, 1)                                                          \
     X(union_view, 2)                                                           \
@@ -241,6 +246,17 @@
     X(effective_bound, 3)                                                      \
     X(has_declared_bound, 1)                                                   \
     X(bound_covered, 3)                                                        \
+    X(external_definition, 1)                                                  \
+    X(value_source_type, 2)                                                    \
+    X(is_cast, 1)                                                              \
+    X(value_root_type, 2)                                                      \
+    X(fn_value, 2)                                                             \
+    X(has_fn_value, 1)                                                         \
+    X(value_root, 2)                                                           \
+    X(release_arg_load, 1)                                                     \
+    X(callback_unsafe, 1)                                                      \
+    X(type_has_destroy, 1)                                                     \
+    X(contains_fnptr, 1)                                                       \
     X(retain_edge, 3)                                                          \
     X(retain_path, 3)                                                          \
     X(retain_cycle, 1)                                                         \
@@ -302,4 +318,11 @@
     X(err_bound_cycle, 2)                                                      \
     X(err_byte_copy, 2)                                                        \
     X(err_call_type, 2)                                                        \
+    X(err_variadic_def, 2)                                                     \
+    X(err_variadic_arg, 2)                                                     \
+    X(err_inline_extern, 2)                                                    \
+    X(err_incomplete_owner, 2)                                                 \
+    X(err_callback_arg, 2)                                                     \
+    X(err_callback_effect, 2)                                                  \
+    X(err_invalidate_type, 2)                                                  \
     X(err_unbound_ptr, 2)

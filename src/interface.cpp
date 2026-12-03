@@ -273,6 +273,52 @@ static std::string format_err_bound_cycle(const std::array<Sym, 2> &args,
                        in.lookup(args[1]));
 }
 
+static std::string format_err_variadic_def(const std::array<Sym, 2> &args,
+                                           const Interner &in) {
+    return std::format("variadic function definition is unsupported: {}",
+                       in.lookup(args[1]));
+}
+
+static std::string format_err_variadic_arg(const std::array<Sym, 2> &args,
+                                           const Interner &in) {
+    return std::format("pointer argument in the variadic part of a call: {}",
+                       in.lookup(args[1]));
+}
+
+static std::string format_err_inline_extern(const std::array<Sym, 2> &args,
+                                            const Interner &in) {
+    return std::format(
+        "external inline definition has no checked external definition: {}",
+        in.lookup(args[1]));
+}
+
+static std::string format_err_incomplete_owner(const std::array<Sym, 2> &args,
+                                               const Interner &in) {
+    return std::format(
+        "release of an owner with an incomplete pointee type: {}",
+        in.lookup(args[1]));
+}
+
+static std::string format_err_callback_arg(const std::array<Sym, 2> &args,
+                                           const Interner &in) {
+    return std::format(
+        "function pointer passed to a function without a checked body: {}",
+        in.lookup(args[1]));
+}
+
+static std::string format_err_callback_effect(const std::array<Sym, 2> &args,
+                                              const Interner &in) {
+    return std::format("callback has an effect that cannot repeat: {}",
+                       in.lookup(args[1]));
+}
+
+static std::string format_err_invalidate_type(const std::array<Sym, 2> &args,
+                                              const Interner &in) {
+    return std::format(
+        "invalidation of pointer-bearing or unknown storage: {}",
+        in.lookup(args[1]));
+}
+
 static std::string format_err_unbound_ptr(const std::array<Sym, 2> &args,
                                           const Interner &in) {
     return std::format("unbound ptr: {}", in.lookup(args[1]));

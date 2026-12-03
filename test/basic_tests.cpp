@@ -895,3 +895,188 @@ TEST(BannedDecl, PointerBearingUnionsAndAtomicsAreRejected) {
     expectRejected("struct S { union { int *OWNER p; }; };", "err_banned_decl");
     expectRejected("struct S { _Atomic(int *OWNER) a; };", "err_banned_decl");
 }
+
+TEST(FnValues, IndirectCallIsRejected) {
+    expectRejected("static void take(void) { }"
+                   "void f(void) { void (*fp)(void) = take; fp(); }",
+                   "err_extract");
+    expectSafe("static void take(void) { } void (*g)(void);"
+               "void f(void) { g = take; }");
+}
+
+TEST(FnValues, UnknownCallbackTargetIsRejected) {
+    expectRejected("void reg(void (*cb)(void)); static void h(void) { }"
+                   "void f(void) { reg(h); }",
+                   "err_callback_arg");
+    expectSafe("static void ignore(void (*cb)(void)) { (void)cb; }"
+               "static void h(void) { } void f(void) { ignore(h); }");
+}
+
+TEST(Variadic, DefinitionIsRejected) {
+    expectRejected("int sum(int n, ...) { return n; }", "err_variadic_def");
+}
+
+TEST(Variadic, DeclarationAndPointerFreeCallAreAccepted) {
+    expectSafe("int sum(int n, ...); void f(void) { }");
+    expectSafe("int sum(int n, ...); int f(void) { return sum(1, 2); }");
+}
+
+TEST(Variadic, PointerArgumentIsRejected) {
+    expectRejected("int reg(int n, ...);"
+                   "void f(int *BORROW p) { reg(1, p); }",
+                   "err_variadic_arg");
+}
+
+TEST(OutParams, SamePlaceTwiceIsRejected) {
+    expectRejected("void two(int *OWNER *MUT_BORROW a,"
+                   " int *OWNER *MUT_BORROW b);"
+                   "void f(void) { int *OWNER p = 0; two(&p, &p); }",
+                   "err_mut_conflict");
+    expectSafe("void two(int *OWNER *MUT_BORROW a,"
+               " int *OWNER *MUT_BORROW b);"
+               "void f(void) { int *OWNER p = 0; int *OWNER q = 0;"
+               " two(&p, &q); }");
+}
+
+TEST(BoundLifetimes, LoopCallLeavesDanglingLoan) {
+    expectRejected("struct Vec { int *BORROW items[4]; int n; };"
+                   "void push(struct Vec *MUT_BORROW v,"
+                   " int *BORROW item LIFETIME_BOUND(v));"
+                   "void f(struct Vec *MUT_BORROW v, int n) {"
+                   " for (int i = 0; i < n; i++) { int x = i; push(v, &x); }"
+                   " int y = *v->items[0]; (void)y; }",
+                   "err_dangling_borrow");
+}
+
+TEST(BoundLifetimes, ConditionalCallLeavesDanglingLoan) {
+    expectRejected("struct Vec { int *BORROW items[4]; int n; };"
+                   "void push(struct Vec *MUT_BORROW v,"
+                   " int *BORROW item LIFETIME_BOUND(v));"
+                   "void f(struct Vec *MUT_BORROW v, int c) {"
+                   " { int x = 0; if (c) push(v, &x); }"
+                   " int y = *v->items[0]; (void)y; }",
+                   "err_dangling_borrow");
+}
+
+TEST(BoundLifetimes, RetainedLoanAtReturnIsRejected) {
+    expectRejected("struct Vec { int *BORROW items[4]; int n; };"
+                   "void push(struct Vec *MUT_BORROW v,"
+                   " int *BORROW item LIFETIME_BOUND(v));"
+                   "void f(struct Vec *MUT_BORROW v) {"
+                   " { int x = 1; push(v, &x); } }",
+                   "err_dangling_borrow");
+}
+
+TEST(BoundLifetimes, ClearedLoanBeforeReturnIsAccepted) {
+    expectSafe("struct Vec { int *BORROW items[4]; int n; };"
+               "void push(struct Vec *MUT_BORROW v,"
+               " int *BORROW item LIFETIME_BOUND(v));"
+               "void f(struct Vec *MUT_BORROW v) { int x = 0;"
+               " push(v, &x); int y = *v->items[0]; (void)y; v = 0; }");
+    expectSafe("struct Vec { int *BORROW items[4]; int n; };"
+               "void push(struct Vec *MUT_BORROW v,"
+               " int *BORROW item LIFETIME_BOUND(v));"
+               "void f(void) { struct Vec w = {0}; int x = 0;"
+               " push(&w, &x); }");
+}
+
+TEST(IncompleteOwner, ReleaseIsRejected) {
+    expectRejected("DESTROY void my_free(void *OWNER p); struct S;"
+                   "void f(struct S *OWNER p) { my_free(p); }",
+                   "err_incomplete_owner");
+    expectSafe("DESTROY void my_free(void *OWNER p);"
+               "struct T { int x; };"
+               "void f(struct T *OWNER p) { my_free(p); }");
+    expectSafe("struct U; DESTROY void wipe(struct U *OWNER p);"
+               "void f(struct U *OWNER p) { wipe(p); }");
+}
+
+TEST(InlineDefinitions, ExternalInlineNeedsExternalDefinition) {
+    expectRejected("inline int *BORROW get(int *BORROW p"
+                   " LIFETIME_BOUND(return)) { return p; }"
+                   "void f(int *BORROW q) { int *BORROW r = get(q);"
+                   " (void)r; }",
+                   "err_inline_extern");
+    expectSafe("extern inline int *BORROW get(int *BORROW p"
+               " LIFETIME_BOUND(return)) { return p; }"
+               "void f(int *BORROW q) { int *BORROW r = get(q); (void)r; }");
+    expectSafe("static inline int *BORROW get(int *BORROW p"
+               " LIFETIME_BOUND(return)) { return p; }"
+               "void f(int *BORROW q) { int *BORROW r = get(q); (void)r; }");
+}
+
+namespace {
+const std::string qsort_summary =
+    "#include <stddef.h>\n"
+    "typedef int (*bchk_compar)(const void *BORROW, const void *BORROW);\n"
+    "void qsort(void *MUT_BORROW base, size_t n, size_t size,"
+    " bchk_compar cmp) INVOKE(cmp) INVALIDATE(base);\n";
+}
+
+TEST(Callbacks, QsortWithPointerFreeElementsIsAccepted) {
+    const Report report = analyzeWithSummary(
+        "#include <stdlib.h>\n"
+        "static int cmp_int(const void *BORROW a, const void *BORROW b)"
+        " { (void)a; (void)b; return 0; }"
+        "void f(void) { int v[4] = {3, 2, 1, 0};"
+        " qsort(v, 4, sizeof v[0], cmp_int); }",
+        qsort_summary, "qsortok");
+    EXPECT_TRUE(report.verified);
+}
+
+TEST(Callbacks, QsortWithPointerBearingElementsIsRejected) {
+    const Report report = analyzeWithSummary(
+        "#include <stdlib.h>\n"
+        "struct S { int *BORROW p; };"
+        "static int cmp_s(const void *BORROW a, const void *BORROW b)"
+        " { (void)a; (void)b; return 0; }"
+        "void f(struct S *MUT_BORROW v) { qsort(v, 2, sizeof *v, cmp_s); }",
+        qsort_summary, "qsortptr");
+    EXPECT_TRUE(relationPresent(report, "err_invalidate_type"));
+}
+
+TEST(Callbacks, QsortWithUnknownCallbackIsRejected) {
+    const Report report = analyzeWithSummary(
+        "#include <stdlib.h>\n"
+        "void f(int (*cmp)(const void *, const void *)) {"
+        " int v[2] = {0}; qsort(v, 2, sizeof v[0], cmp); }",
+        qsort_summary, "qsortunknown");
+    EXPECT_TRUE(relationPresent(report, "err_callback_arg"));
+}
+
+TEST(Callbacks, DestructiveCallbackIsRejected) {
+    const Report report = analyzeWithSummary(
+        "#include <stdlib.h>\n"
+        "int *OWNER g;"
+        "static int cmp_d(const void *BORROW a, const void *BORROW b)"
+        " GLOBALS(drops(g));"
+        "void f(void) { int v[2] = {0}; qsort(v, 2, sizeof v[0], cmp_d); }",
+        qsort_summary, "qsortdrop");
+    EXPECT_TRUE(relationPresent(report, "err_callback_effect"));
+}
+
+namespace {
+const std::string realloc_summary =
+    "#include <stddef.h>\n"
+    "void *OWNER malloc(size_t n);\n"
+    "DESTROY void *OWNER realloc(void *OWNER p, size_t n) INVALIDATE(p);\n"
+    "DESTROY void free(void *OWNER p);\n";
+}
+
+TEST(Realloc, PointerFreeReallocationIsAccepted) {
+    const Report report = analyzeWithSummary(
+        "#include <stdlib.h>\n"
+        "void f(void) { int *OWNER p = malloc(4 * sizeof *p);"
+        " p = realloc(p, 8 * sizeof *p); free(p); }",
+        realloc_summary, "reallocok");
+    EXPECT_TRUE(report.verified);
+}
+
+TEST(Realloc, PointerBearingStorageIsRejected) {
+    const Report report = analyzeWithSummary(
+        "#include <stdlib.h>\n"
+        "struct S { int *BORROW p; };"
+        "void f(struct S *OWNER p) { p = realloc(p, sizeof *p); free(p); }",
+        realloc_summary, "reallocptr");
+    EXPECT_TRUE(relationPresent(report, "err_invalidate_type"));
+}

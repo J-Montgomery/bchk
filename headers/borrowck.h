@@ -25,6 +25,9 @@
     __attribute__((annotate("bc_byte_copy(" #__VA_ARGS__ ")")))
 #define BYTE_FILL(...)                                                         \
     __attribute__((annotate("bc_byte_fill(" #__VA_ARGS__ ")")))
+#define INVOKE(...) __attribute__((annotate("bc_invoke(" #__VA_ARGS__ ")")))
+#define INVALIDATE(...)                                                        \
+    __attribute__((annotate("bc_invalidate(" #__VA_ARGS__ ")")))
 #define TRUST __attribute__((annotate("bc_trust")))
 
 #else
@@ -40,6 +43,8 @@
 #define RETAIN(...)
 #define BYTE_COPY(...)
 #define BYTE_FILL(...)
+#define INVOKE(...)
+#define INVALIDATE(...)
 #define TRUST
 #define DESTROY
 #define ASSUME_INIT

@@ -3,6 +3,7 @@
 
 #include <stddef.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "borrowck.h"
@@ -10,7 +11,16 @@
 void *OWNER malloc(size_t size);
 void *OWNER calloc(size_t count, size_t size);
 void *OWNER aligned_alloc(size_t alignment, size_t size);
+DESTROY void *OWNER realloc(void *OWNER p, size_t size) INVALIDATE(p);
 DESTROY void free(void *OWNER p);
+
+typedef int (*bchk_compar)(const void *BORROW lhs, const void *BORROW rhs);
+void qsort(void *MUT_BORROW base, size_t nmemb, size_t size, bchk_compar cmp)
+    INVOKE(cmp) INVALIDATE(base);
+void *BORROW bsearch(const void *BORROW key,
+                     const void *BORROW base LIFETIME_BOUND(return),
+                     size_t nmemb, size_t size, bchk_compar cmp)
+    INVOKE(cmp);
 
 void *BORROW memcpy(void *MUT_BORROW dest LIFETIME_BOUND(return),
                     const void *BORROW src, size_t n) BYTE_COPY(dest, src, n);
