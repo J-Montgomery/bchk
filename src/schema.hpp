@@ -128,7 +128,16 @@
     X(consumed_owner, 1)                                                       \
     X(owner_consumer, 2)                                                       \
     X(move_source, 2)                                                          \
-    X(uninit_value, 1)
+    X(uninit_value, 1)                                                         \
+    X(value_origin, 2)                                                         \
+    X(value_origin_of, 2)                                                      \
+    X(slot_holds, 3)                                                           \
+    X(slot_alias, 3)                                                           \
+    X(borrow_place, 1)                                                         \
+    X(mut_borrow_place, 1)                                                     \
+    X(shared_loan, 2)                                                          \
+    X(mutable_loan, 2)                                                         \
+    X(return_borrow, 1)
 
 #define BCHK_ERR_RELATIONS(X)                                                  \
     X(err_unverified, 2)                                                       \

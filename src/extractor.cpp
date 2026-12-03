@@ -2525,6 +2525,8 @@ void FactExtractorVisitor::orderExpr(const clang::Expr *expr) {
         return;
     }
     const Points &points = *points_ptr;
+    const clang::Expr *bare = expr->IgnoreParens();
+    ordered_exprs.insert(bare);
 
     const auto chain =
         [&](std::initializer_list<const clang::Expr *> children) {
@@ -2535,7 +2537,7 @@ void FactExtractorVisitor::orderExpr(const clang::Expr *expr) {
             addEval(current, points.mid);
         };
 
-    if (const auto *binary = clang::dyn_cast<clang::BinaryOperator>(expr)) {
+    if (const auto *binary = clang::dyn_cast<clang::BinaryOperator>(bare)) {
         if (binary->getOpcode() == clang::BO_LAnd ||
             binary->getOpcode() == clang::BO_LOr) {
             const Sym after_lhs =
@@ -2548,7 +2550,7 @@ void FactExtractorVisitor::orderExpr(const clang::Expr *expr) {
         chain({binary->getLHS(), binary->getRHS()});
         return;
     }
-    if (const auto *call = clang::dyn_cast<clang::CallExpr>(expr)) {
+    if (const auto *call = clang::dyn_cast<clang::CallExpr>(bare)) {
         Sym current = orderChildExpr(call->getCallee(), points.start);
         for (const clang::Expr *arg : call->arguments()) {
             current = orderChildExpr(arg, current);
@@ -2556,25 +2558,25 @@ void FactExtractorVisitor::orderExpr(const clang::Expr *expr) {
         addEval(current, points.mid);
         return;
     }
-    if (const auto *member = clang::dyn_cast<clang::MemberExpr>(expr)) {
+    if (const auto *member = clang::dyn_cast<clang::MemberExpr>(bare)) {
         chain({member->getBase()});
         return;
     }
     if (const auto *subscript =
-            clang::dyn_cast<clang::ArraySubscriptExpr>(expr)) {
+            clang::dyn_cast<clang::ArraySubscriptExpr>(bare)) {
         chain({subscript->getBase(), subscript->getIdx()});
         return;
     }
-    if (const auto *unary = clang::dyn_cast<clang::UnaryOperator>(expr)) {
+    if (const auto *unary = clang::dyn_cast<clang::UnaryOperator>(bare)) {
         chain({unary->getSubExpr()});
         return;
     }
-    if (const auto *cast = clang::dyn_cast<clang::CastExpr>(expr)) {
+    if (const auto *cast = clang::dyn_cast<clang::CastExpr>(bare)) {
         chain({cast->getSubExpr()});
         return;
     }
     if (const auto *conditional =
-            clang::dyn_cast<clang::ConditionalOperator>(expr)) {
+            clang::dyn_cast<clang::ConditionalOperator>(bare)) {
         const Sym after_cond =
             orderChildExpr(conditional->getCond(), points.start);
         const Sym yes_last =
@@ -2586,7 +2588,7 @@ void FactExtractorVisitor::orderExpr(const clang::Expr *expr) {
         return;
     }
     if (const auto *conditional =
-            clang::dyn_cast<clang::BinaryConditionalOperator>(expr)) {
+            clang::dyn_cast<clang::BinaryConditionalOperator>(bare)) {
         const Sym after_cond =
             orderChildExpr(conditional->getCond(), points.start);
         addEval(after_cond, points.mid);
@@ -2595,7 +2597,7 @@ void FactExtractorVisitor::orderExpr(const clang::Expr *expr) {
         addEval(no_last, points.mid);
         return;
     }
-    if (const auto *list = clang::dyn_cast<clang::InitListExpr>(expr)) {
+    if (const auto *list = clang::dyn_cast<clang::InitListExpr>(bare)) {
         const clang::InitListExpr *form = list;
         if (const clang::InitListExpr *semantic = list->getSemanticForm()) {
             form = semantic;
@@ -2608,27 +2610,23 @@ void FactExtractorVisitor::orderExpr(const clang::Expr *expr) {
         return;
     }
     if (const auto *literal =
-            clang::dyn_cast<clang::CompoundLiteralExpr>(expr)) {
+            clang::dyn_cast<clang::CompoundLiteralExpr>(bare)) {
         const Sym last =
             orderInitializerTree(literal->getInitializer(), points.start);
         addEval(last, points.mid);
         return;
     }
     if (const auto *selection =
-            clang::dyn_cast<clang::GenericSelectionExpr>(expr)) {
+            clang::dyn_cast<clang::GenericSelectionExpr>(bare)) {
         chain({selection->getResultExpr()});
         return;
     }
-    if (const auto *paren = clang::dyn_cast<clang::ParenExpr>(expr)) {
-        chain({paren->getSubExpr()});
-        return;
-    }
-    if (const auto *constant = clang::dyn_cast<clang::ConstantExpr>(expr)) {
+    if (const auto *constant = clang::dyn_cast<clang::ConstantExpr>(bare)) {
         chain({constant->getSubExpr()});
         return;
     }
     if (const auto *trait =
-            clang::dyn_cast<clang::UnaryExprOrTypeTraitExpr>(expr)) {
+            clang::dyn_cast<clang::UnaryExprOrTypeTraitExpr>(bare)) {
         if (!trait->isArgumentType()) {
             chain({trait->getArgumentExpr()});
             return;

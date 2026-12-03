@@ -267,3 +267,135 @@ TEST(FlowMove, AssignmentInConditionDoesNotMove) {
                "  (void)p;"
                "}");
 }
+
+TEST(FlowProvenance, UseBeforeLifetimeEndIsAccepted) {
+    expectSafe("void f(void) {"
+               "  int *BORROW p;"
+               "  {"
+               "    int x = 0;"
+               "    p = &x;"
+               "    int c = (p == 0);"
+               "    (void)c;"
+               "  }"
+               "}");
+}
+
+TEST(FlowProvenance, UseOfDeadPointerValueIsRejected) {
+    expectRejected("void f(void) {"
+                   "  int *BORROW p;"
+                   "  {"
+                   "    int x = 0;"
+                   "    p = &x;"
+                   "  }"
+                   "  int c = (p == 0);"
+                   "  (void)c;"
+                   "}",
+                   "err_uaf");
+}
+
+TEST(FlowProvenance, LocalAddressReturnIsRejected) {
+    expectRejected("int *BORROW f(void) {"
+                   "  int x = 0;"
+                   "  return &x;"
+                   "}",
+                   "err_dangling_ret");
+}
+
+TEST(FlowProvenance, StaticLocalAddressReturnIsAccepted) {
+    expectSafe("int *BORROW f(void) {"
+               "  static int x = 0;"
+               "  return &x;"
+               "}");
+}
+
+TEST(FlowProvenance, GlobalStoreOfLocalAddressIsRejected) {
+    expectRejected("int *BORROW g;"
+                   "void f(void) {"
+                   "  int x = 0;"
+                   "  g = &x;"
+                   "}",
+                   "err_static_borrow_esc");
+}
+
+TEST(FlowProvenance, BorrowSlotGlobalStoreIsRejected) {
+    expectRejected("int *BORROW g;"
+                   "void f(void) {"
+                   "  int x = 0;"
+                   "  int *BORROW p = &x;"
+                   "  g = p;"
+                   "}",
+                   "err_static_borrow_esc");
+}
+
+TEST(FlowLoan, MutationUnderSharedBorrowIsRejected) {
+    expectRejected("void f(void) {"
+                   "  int x = 0;"
+                   "  int *BORROW b = &x;"
+                   "  x = 1;"
+                   "  (void)b;"
+                   "}",
+                   "err_mutated_borrow");
+}
+
+TEST(FlowLoan, MutableBorrowConflictsWithSharedBorrow) {
+    expectRejected("void f(void) {"
+                   "  int x = 0;"
+                   "  int *BORROW b = &x;"
+                   "  int *MUT_BORROW m = &x;"
+                   "  (void)b;"
+                   "  (void)m;"
+                   "}",
+                   "err_mut_conflict");
+}
+
+TEST(FlowLoan, SharedBorrowConflictsWithMutableBorrow) {
+    expectRejected("void f(void) {"
+                   "  int x = 0;"
+                   "  int *MUT_BORROW m = &x;"
+                   "  int *BORROW b = &x;"
+                   "  (void)b;"
+                   "  (void)m;"
+                   "}",
+                   "err_mut_conflict");
+}
+
+TEST(FlowLoan, MoveOfBorrowedOwnerIsRejected) {
+    expectRejected("void f(void) {"
+                   "  int x = 0;"
+                   "  int *OWNER p = &x;"
+                   "  int *BORROW b = p;"
+                   "  int *OWNER q = p;"
+                   "  (void)b;"
+                   "  (void)q;"
+                   "}",
+                   "err_borrow_moved");
+}
+
+TEST(FlowLoan, TwoSharedBorrowsAreAccepted) {
+    expectSafe("void f(void) {"
+               "  int x = 0;"
+               "  int *BORROW b = &x;"
+               "  int *BORROW c = &x;"
+               "  (void)b;"
+               "  (void)c;"
+               "}");
+}
+
+TEST(FlowLoan, ReplacingBorrowEndsLoan) {
+    expectSafe("void f(void) {"
+               "  int x = 0;"
+               "  int *BORROW b = &x;"
+               "  b = 0;"
+               "  x = 1;"
+               "  (void)b;"
+               "}");
+}
+
+TEST(FlowLoan, MutationBeforeBorrowIsAccepted) {
+    expectSafe("void f(void) {"
+               "  int x = 0;"
+               "  x = 1;"
+               "  int *BORROW b = &x;"
+               "  (void)b;"
+               "}");
+}
