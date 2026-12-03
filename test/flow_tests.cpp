@@ -755,3 +755,53 @@ TEST(FlowRoleConversion, SharedAssignmentToMutableIsRejected) {
                    "}",
                    "err_role_conversion");
 }
+
+TEST(FlowStatic, StaticInitializerLoanIsTracked) {
+    expectRejected("int g;"
+                   "static int *BORROW q = &g;"
+                   "void f(void) { g = 1; int v = *q; (void)v; }",
+                   "err_mutated_borrow");
+}
+
+TEST(FlowStatic, StaticPointerInitializerIsReadable) {
+    expectSafe("int g;"
+               "static int *BORROW q = &g;"
+               "void f(void) { int v = *q; (void)v; }");
+}
+
+TEST(FlowCast, IntegralToPointerIsRejected) {
+    expectRejected("void f(void) {"
+                   "  int v = 0;"
+                   "  int *BORROW p = (int *)v;"
+                   "  (void)p;"
+                   "}",
+                   "err_cast");
+}
+
+TEST(FlowCast, NullToPointerIsAccepted) {
+    expectSafe("void f(void) {"
+               "  int *BORROW p = (int *)0;"
+               "  (void)p;"
+               "}");
+}
+
+TEST(FlowCast, InteriorPointerToOwnerIsRejected) {
+    expectRejected("struct S { int f; };"
+                   "void f(void) {"
+                   "  int x = 0;"
+                   "  struct S *OWNER s = &x;"
+                   "  int *OWNER q = &s->f;"
+                   "  (void)q;"
+                   "}",
+                   "err_role_conversion");
+}
+
+TEST(FlowCast, OwnerArithmeticToOwnerIsRejected) {
+    expectRejected("void f(void) {"
+                   "  int x = 0;"
+                   "  int *OWNER p = &x;"
+                   "  int *OWNER q = p + 1;"
+                   "  (void)q;"
+                   "}",
+                   "err_role_conversion");
+}

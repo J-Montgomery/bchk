@@ -33,6 +33,7 @@ void buildErrorRules(Database &db, Interner &interner) {
     const Sym array_kind = interner.intern("array");
     const Sym incomplete_kind = interner.intern("incomplete");
     const Sym zero_size = interner.intern("0");
+    const Sym integral_to_pointer = interner.intern("IntegralToPointer");
 
     auto is_outer_level = [level0](Sym level) { return level == level0; };
     auto is_user_provenance = [system](Sym prov) { return prov != system; };
@@ -92,6 +93,9 @@ void buildErrorRules(Database &db, Interner &interner) {
         return kind == incomplete_kind;
     };
     auto is_zero_size = [zero_size](Sym size) { return size == zero_size; };
+    auto is_integral_to_pointer = [integral_to_pointer](Sym kind) {
+        return kind == integral_to_pointer;
+    };
 
     DL_RULE(db.query, (Entity, Level, Role),
             db.role_declared(Entity, Level) <=
@@ -608,6 +612,29 @@ void buildErrorRules(Database &db, Interner &interner) {
             db.value_origin_of(Result, Origin) <=
                 db.assign_value(Result, Point, Place, Rhs),
             db.value_origin_of(Rhs, Origin));
+    DL_RULE(db.query, (Value, Left, Right),
+            db.interior_value(Value) <= db.value_arith(Value, Left, Right));
+    DL_RULE(db.query, (Value, Place, Point, Base, Field),
+            db.interior_value(Value) <= db.value_addr(Value, Place, Point),
+            db.place_field(Place, Base, Field));
+    DL_RULE(db.query, (Value, Place, Point, Base, Index),
+            db.interior_value(Value) <= db.value_addr(Value, Place, Point),
+            db.place_index(Place, Base, Index));
+    DL_RULE(db.query, (Result, Point, Place, Rhs),
+            db.interior_value(Result) <=
+                db.assign_value(Result, Point, Place, Rhs),
+            db.interior_value(Rhs));
+    DL_RULE(db.query, (Value, Source, Kind, Type),
+            db.interior_value(Value) <= db.value_cast(Value, Source, Kind, Type),
+            db.interior_value(Source));
+    DL_RULE(db.query, (Value, Cond, Yes, No),
+            db.interior_value(Value) <=
+                db.value_select(Value, Cond, Yes, No),
+            db.interior_value(Yes));
+    DL_RULE(db.query, (Value, Cond, Yes, No),
+            db.interior_value(Value) <=
+                db.value_select(Value, Cond, Yes, No),
+            db.interior_value(No));
 
     DL_RULE(db.query, (Point, Slot, Value),
             db.slot_holds(Point, Slot, Value) <=
@@ -618,6 +645,10 @@ void buildErrorRules(Database &db, Interner &interner) {
     DL_RULE(db.query, (Point, Slot, Value, From),
             db.slot_holds(Point, Slot, Value) <= db.flow_edge(From, Point),
             db.slot_holds(From, Slot, Value), !db.strong_at(Point, Slot));
+    DL_RULE(db.query, (Fn, Entry, Place, Value, Global),
+            db.slot_holds(Entry, Place, Value) <= db.fn_entry(Fn, Entry),
+            db.global_entry(Place, Global),
+            db.slot_holds(Global, Place, Value));
     DL_RULE(db.query, (Point, Slot, Value, Origin),
             db.slot_alias(Point, Slot, Origin) <=
                 db.slot_holds(Point, Slot, Value),
@@ -860,6 +891,21 @@ void buildErrorRules(Database &db, Interner &interner) {
                 db.event_store(Point, Place, Value),
             db.owner_place(Place), db.mutable_value(Value),
             db.slot_name(Place, Name));
+    DL_RULE(db.query, (Point, Name, Place, Value),
+            db.err_role_conversion(Point, Name) <=
+                db.event_bind(Point, Place, Value),
+            db.owner_place(Place), db.interior_value(Value),
+            db.slot_name(Place, Name));
+    DL_RULE(db.query, (Point, Name, Place, Value),
+            db.err_role_conversion(Point, Name) <=
+                db.event_store(Point, Place, Value),
+            db.owner_place(Place), db.interior_value(Value),
+            db.slot_name(Place, Name));
+    DL_RULE(db.query, (Point, Kind, Value, Source, Type),
+            db.err_cast(Point, Kind) <=
+                db.value_cast(Value, Source, Kind, Type),
+            db.value_point(Value, Point),
+            df::datalog::where<Kind>(is_integral_to_pointer));
 
     DL_RULE(db.query, (Parent, Name, First, Second, FirstIndex, SecondIndex,
                       Kind, WritePoint, Place, AccessPoint, Other),
@@ -956,6 +1002,8 @@ void buildErrorRules(Database &db, Interner &interner) {
     DL_RULE(db.query, (Point, Reason),
             db.err_unverified(Point, Reason) <=
                 db.err_role_conversion(Point, Reason));
+    DL_RULE(db.query, (Point, Reason),
+            db.err_unverified(Point, Reason) <= db.err_cast(Point, Reason));
 }
 
 }

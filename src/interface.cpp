@@ -104,6 +104,11 @@ static std::string format_err_static_borrow_esc(const std::array<Sym, 2> &args,
     return std::format("Static borrow esc: {}", in.lookup(args[1]));
 }
 
+static std::string format_err_cast(const std::array<Sym, 2> &args,
+                                   const Interner &in) {
+    return std::format("unsupported cast: {}", in.lookup(args[1]));
+}
+
 static std::string format_err_role_conversion(const std::array<Sym, 2> &args,
                                               const Interner &in) {
     return std::format("invalid pointer role conversion: {}",

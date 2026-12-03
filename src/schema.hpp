@@ -145,6 +145,7 @@
     X(use_mutable, 2)                                                          \
     X(shared_value, 1)                                                         \
     X(mutable_value, 1)                                                        \
+    X(interior_value, 1)                                                       \
     X(demand_shared, 2)                                                        \
     X(demand_mutable, 2)                                                       \
     X(return_borrow, 1)                                                        \
@@ -162,6 +163,7 @@
     X(err_owner_write, 2)                                                      \
     X(err_inexact_slot, 2)                                                     \
     X(err_role_conversion, 2)                                                  \
+    X(err_cast, 2)                                                             \
     X(err_unbodied_fn, 2)                                                      \
     X(err_banned_decl, 2)                                                      \
     X(err_ptr_missing_role, 2)                                                 \
