@@ -978,3 +978,38 @@ TEST(FlowReturn, CompletePointerReturnIsAccepted) {
 TEST(FlowReturn, VoidFunctionFallingOffIsAccepted) {
     expectSafe("void f(int c) { if (c) return; }");
 }
+
+TEST(FlowTemporary, ArrayMemberDecayIsRejected) {
+    expectRejected("struct S { int a[2]; };"
+                   "struct S mk(void);"
+                   "int f(void) { int *BORROW p = mk().a; return *p; }",
+                   "err_extract");
+}
+
+TEST(FlowCast, UnrelatedPointerCastIsRejected) {
+    expectRejected("struct A { int *BORROW p; };"
+                   "struct C { int *BORROW q; };"
+                   "void f(struct A *MUT_BORROW a) {"
+                   "  struct C *MUT_BORROW c = (struct C *)a;"
+                   "  (void)c;"
+                   "}",
+                   "err_cast");
+}
+
+TEST(FlowCast, VoidPointerCastIsAccepted) {
+    expectSafe("struct A { int *BORROW p; };"
+               "void f(struct A *MUT_BORROW a) {"
+               "  void *BORROW v = (void *)a;"
+               "  (void)v;"
+               "}");
+}
+
+TEST(FlowCast, VoidRoundTripIsAccepted) {
+    expectSafe("void f(void) {"
+               "  int x = 0;"
+               "  int *BORROW b = &x;"
+               "  void *BORROW v = (void *)b;"
+               "  int *BORROW c = (int *)v;"
+               "  (void)c;"
+               "}");
+}

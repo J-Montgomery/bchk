@@ -80,6 +80,7 @@
     X(type_kind, 2)                                                            \
     X(type_decl, 3)                                                            \
     X(type_pointee, 2)                                                         \
+    X(type_pointee_unqual, 2)                                                  \
     X(type_element, 2)                                                         \
     X(type_array_size, 3)                                                      \
     X(type_fn_result, 2)                                                       \

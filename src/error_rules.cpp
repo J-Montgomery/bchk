@@ -34,6 +34,8 @@ void buildErrorRules(Database &db, Interner &interner) {
     const Sym incomplete_kind = interner.intern("incomplete");
     const Sym zero_size = interner.intern("0");
     const Sym integral_to_pointer = interner.intern("IntegralToPointer");
+    const Sym void_kind = interner.intern("void");
+    const Sym record_kind = interner.intern("record");
 
     auto is_outer_level = [level0](Sym level) { return level == level0; };
     auto is_user_provenance = [system](Sym prov) { return prov != system; };
@@ -95,6 +97,15 @@ void buildErrorRules(Database &db, Interner &interner) {
     auto is_zero_size = [zero_size](Sym size) { return size == zero_size; };
     auto is_integral_to_pointer = [integral_to_pointer](Sym kind) {
         return kind == integral_to_pointer;
+    };
+    auto is_record_kind = [record_kind](Sym kind) {
+        return kind == record_kind;
+    };
+    auto is_other_pointee_kind = [pointer_kind, void_kind](Sym kind) {
+        return kind != pointer_kind && kind != void_kind;
+    };
+    auto is_not_record_or_void = [record_kind, void_kind](Sym kind) {
+        return kind != record_kind && kind != void_kind;
     };
 
     DL_RULE(db.query, (Entity, Level, Role),
@@ -1019,6 +1030,61 @@ void buildErrorRules(Database &db, Interner &interner) {
                 db.value_cast(Value, Source, Kind, Type),
             db.value_point(Value, Point),
             df::datalog::where<Kind>(is_integral_to_pointer));
+    DL_RULE(db.query, (Point, Kind, Value, Source, Type, SourceType,
+                      SourcePointee, DestPointee, SourceUnqual, DestUnqual,
+                      SourceKind, DestKind),
+            db.err_cast(Point, Kind) <=
+                db.value_cast(Value, Source, Kind, Type),
+            db.value_point(Value, Point),
+            db.value_type(Source, SourceType),
+            db.type_pointee(SourceType, SourcePointee),
+            db.type_pointee(Type, DestPointee),
+            db.type_kind(SourcePointee, SourceKind),
+            df::datalog::where<SourceKind>(is_pointer_kind),
+            db.type_kind(DestPointee, DestKind),
+            df::datalog::where<DestKind>(is_pointer_kind),
+            db.type_pointee_unqual(SourcePointee, SourceUnqual),
+            db.type_pointee_unqual(DestPointee, DestUnqual),
+            df::datalog::where<SourceUnqual, DestUnqual>(points_differ));
+    DL_RULE(db.query, (Point, Kind, Value, Source, Type, SourceType,
+                      SourcePointee, DestPointee, SourceKind, DestKind),
+            db.err_cast(Point, Kind) <=
+                db.value_cast(Value, Source, Kind, Type),
+            db.value_point(Value, Point),
+            db.value_type(Source, SourceType),
+            db.type_pointee(SourceType, SourcePointee),
+            db.type_pointee(Type, DestPointee),
+            db.type_kind(SourcePointee, SourceKind),
+            df::datalog::where<SourceKind>(is_record_kind),
+            db.type_kind(DestPointee, DestKind),
+            df::datalog::where<DestKind>(is_record_kind),
+            db.contains_pointer(SourcePointee),
+            df::datalog::where<SourcePointee, DestPointee>(points_differ));
+    DL_RULE(db.query, (Point, Kind, Value, Source, Type, SourceType,
+                      SourcePointee, DestPointee, SourceKind, DestKind),
+            db.err_cast(Point, Kind) <=
+                db.value_cast(Value, Source, Kind, Type),
+            db.value_point(Value, Point),
+            db.value_type(Source, SourceType),
+            db.type_pointee(SourceType, SourcePointee),
+            db.type_pointee(Type, DestPointee),
+            db.type_kind(SourcePointee, SourceKind),
+            df::datalog::where<SourceKind>(is_pointer_kind),
+            db.type_kind(DestPointee, DestKind),
+            df::datalog::where<DestKind>(is_other_pointee_kind));
+    DL_RULE(db.query, (Point, Kind, Value, Source, Type, SourceType,
+                      SourcePointee, DestPointee, SourceKind, DestKind),
+            db.err_cast(Point, Kind) <=
+                db.value_cast(Value, Source, Kind, Type),
+            db.value_point(Value, Point),
+            db.value_type(Source, SourceType),
+            db.type_pointee(SourceType, SourcePointee),
+            db.type_pointee(Type, DestPointee),
+            db.type_kind(SourcePointee, SourceKind),
+            df::datalog::where<SourceKind>(is_record_kind),
+            db.type_kind(DestPointee, DestKind),
+            df::datalog::where<DestKind>(is_not_record_or_void),
+            db.contains_pointer(SourcePointee));
     DL_RULE(db.query, (Point, Place, Value),
             db.err_unsupported(Point, Place) <=
                 db.compound_escape(Value), db.value_compound(Value, Place),

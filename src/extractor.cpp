@@ -980,6 +980,10 @@ Sym FactExtractorVisitor::typeSym(clang::QualType qt) {
     type_syms[key] = type;
     if (emitted_types.insert(type).second) {
         emitTypeBody(canonical, type);
+        if (const auto *pointer = canonical->getAs<clang::PointerType>()) {
+            facts.type_pointee_unqual.push_back(
+                {type, typeSym(pointer->getPointeeType().getUnqualifiedType())});
+        }
     }
     return type;
 }
@@ -3058,6 +3062,16 @@ Sym FactExtractorVisitor::decodeExpr(const clang::Expr *expr,
         linkChild(sub, points.start);
         switch (cast->getCastKind()) {
         case clang::CK_ArrayToPointerDecay: {
+            const clang::Expr *stripped_sub = sub->IgnoreParenImpCasts();
+            if (const auto *member =
+                    clang::dyn_cast<clang::MemberExpr>(stripped_sub)) {
+                const clang::Expr *base =
+                    member->getBase()->IgnoreParenImpCasts();
+                if (!base->isLValue() &&
+                    typeContainsArrayMember(base->getType())) {
+                    fail(points.mid, "temporary array member decay");
+                }
+            }
             const Sym place = placeOfExpr(sub);
             value = freshValue("decay");
             if (place >= 0) {
