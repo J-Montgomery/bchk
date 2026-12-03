@@ -241,6 +241,17 @@ void buildErrorRules(Database &db, Interner &interner) {
                 db.place_contains(Child, Parent),
             db.place_index(Grand, Child, Index));
 
+    DL_RULE(db.query, (Place, Base),
+            db.deref_base(Place, Base) <= db.place_deref(Place, Base));
+    DL_RULE(db.query, (Child, Parent, Field, Base),
+            db.deref_base(Child, Base) <=
+                db.place_field(Child, Parent, Field),
+            db.deref_base(Parent, Base));
+    DL_RULE(db.query, (Child, Parent, Index, Base),
+            db.deref_base(Child, Base) <=
+                db.place_index(Child, Parent, Index),
+            db.deref_base(Parent, Base));
+
     DL_RULE(db.query, (Place, Base, Index),
             db.place_weak(Place) <= db.place_index(Place, Base, Index),
             df::datalog::where<Index>(is_dynamic_index));
@@ -637,6 +648,37 @@ void buildErrorRules(Database &db, Interner &interner) {
             db.decl_form(Origin, Form), df::datalog::where<Form>(is_frame_form),
             db.slot_name(Slot, Name));
 
+    DL_RULE(db.query, (Point, Name, Place, Value, Base),
+            db.err_mutated_borrow(Point, Name) <=
+                db.event_store(Point, Place, Value),
+            db.deref_base(Place, Base), db.borrow_place(Base),
+            db.slot_name(Base, Name));
+    DL_RULE(db.query, (Point, Name, Place, Value, Base),
+            db.err_owner_write(Point, Name) <=
+                db.event_store(Point, Place, Value),
+            db.deref_base(Place, Base), db.owner_place(Base),
+            db.slot_name(Base, Name));
+    DL_RULE(db.query, (Point, Name, Place, Value, Base, Origin),
+            db.err_mut_conflict(Point, Name) <=
+                db.event_store(Point, Place, Value),
+            db.deref_base(Place, Base), db.mut_borrow_place(Base),
+            db.slot_alias(Point, Base, Origin),
+            db.shared_loan(Point, Origin), db.slot_name(Base, Name));
+    DL_RULE(db.query, (Point, Name, Slot, Base),
+            db.err_mut_conflict(Point, Name) <= db.move_source(Point, Slot),
+            db.deref_base(Slot, Base), db.borrow_place(Base),
+            db.slot_name(Base, Name));
+    DL_RULE(db.query, (Point, Name, Place, Value, Base, Origin),
+            db.err_uaf(Point, Name) <=
+                db.event_load(Point, Place, Value),
+            db.deref_base(Place, Base), db.slot_alias(Point, Base, Origin),
+            db.ended_before(Point, Origin), db.slot_name(Base, Name));
+    DL_RULE(db.query, (Point, Name, Place, Value, Base, Origin),
+            db.err_uaf(Point, Name) <=
+                db.event_store(Point, Place, Value),
+            db.deref_base(Place, Base), db.slot_alias(Point, Base, Origin),
+            db.ended_before(Point, Origin), db.slot_name(Base, Name));
+
     DL_RULE(db.query, (Parent, Name, First, Second, FirstIndex, SecondIndex,
                       Kind, WritePoint, Place, AccessPoint, Other),
             db.err_sequencing(Parent, Name) <=
@@ -723,6 +765,9 @@ void buildErrorRules(Database &db, Interner &interner) {
     DL_RULE(db.query, (Point, Reason),
             db.err_unverified(Point, Reason) <=
                 db.err_sequencing(Point, Reason));
+    DL_RULE(db.query, (Point, Reason),
+            db.err_unverified(Point, Reason) <=
+                db.err_owner_write(Point, Reason));
 }
 
 }

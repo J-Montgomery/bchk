@@ -146,11 +146,13 @@
     X(seq_point, 3)                                                            \
     X(write_at, 2)                                                             \
     X(access_at, 2)                                                            \
-    X(place_overlap, 2)
+    X(place_overlap, 2)                                                        \
+    X(deref_base, 2)
 
 #define BCHK_ERR_RELATIONS(X)                                                  \
     X(err_unverified, 2)                                                       \
     X(err_sequencing, 2)                                                       \
+    X(err_owner_write, 2)                                                      \
     X(err_unbodied_fn, 2)                                                      \
     X(err_banned_decl, 2)                                                      \
     X(err_ptr_missing_role, 2)                                                 \

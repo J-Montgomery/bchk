@@ -541,3 +541,58 @@ TEST(FlowAggregate, StoreAfterCopyReplacesLoan) {
                "  (void)v;"
                "}");
 }
+
+TEST(FlowAccess, WriteThroughSharedBorrowIsRejected) {
+    expectRejected("void f(void) {"
+                   "  int x = 0;"
+                   "  int *BORROW b = &x;"
+                   "  *b = 1;"
+                   "}",
+                   "err_mutated_borrow");
+}
+
+TEST(FlowAccess, WriteThroughMutableBorrowIsAccepted) {
+    expectSafe("void f(void) {"
+               "  int x = 0;"
+               "  int *MUT_BORROW m = &x;"
+               "  *m = 1;"
+               "}");
+}
+
+TEST(FlowAccess, WriteThroughOwnerIsRejected) {
+    expectRejected("void f(void) {"
+                   "  int x = 0;"
+                   "  int *OWNER p = &x;"
+                   "  *p = 1;"
+                   "}",
+                   "err_owner_write");
+}
+
+TEST(FlowAccess, MoveOwnerFieldOutOfSharedBorrowIsRejected) {
+    expectRejected("struct S { int *OWNER p; };"
+                   "int *OWNER take(struct S *BORROW s) { return s->p; }",
+                   "err_mut_conflict");
+}
+
+TEST(FlowAccess, DerefStoreAfterLifetimeEndIsRejected) {
+    expectRejected("void f(void) {"
+                   "  int *BORROW b;"
+                   "  {"
+                   "    int x = 0;"
+                   "    b = &x;"
+                   "  }"
+                   "  *b = 1;"
+                   "}",
+                   "err_uaf");
+}
+
+TEST(FlowAccess, StoreThroughBorrowOfLiveObjectIsAccepted) {
+    expectSafe("void f(void) {"
+               "  int x = 0;"
+               "  int y = 0;"
+               "  int *MUT_BORROW m = &y;"
+               "  int *BORROW b = &x;"
+               "  (void)b;"
+               "  *m = 1;"
+               "}");
+}
