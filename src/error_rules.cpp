@@ -946,6 +946,16 @@ void buildErrorRules(Database &db, Interner &interner) {
             db.role_resolved(Ret, Level, Role),
             df::datalog::where<Level>(is_outer_level),
             df::datalog::where<Role>(is_borrow_role));
+    DL_RULE(db.query, (Point, Name, Fn, Index, First, Second, Level,
+                      FirstRole, SecondRole),
+            db.err_contract_mismatch(Point, Name) <=
+                db.fn_param(Fn, Index, First),
+            db.fn_param(Fn, Index, Second),
+            df::datalog::where<First, Second>(points_differ),
+            db.role_resolved(First, Level, FirstRole),
+            db.role_resolved(Second, Level, SecondRole),
+            df::datalog::where<FirstRole, SecondRole>(points_differ),
+            db.decl_point(First, Point), db.decl_name(First, Name));
     DL_RULE(db.query, (Point, Name, Slot, Value, Origin, Form),
             db.err_static_borrow_esc(Point, Name) <=
                 db.event_store(Point, Slot, Value),
@@ -1265,6 +1275,9 @@ void buildErrorRules(Database &db, Interner &interner) {
     DL_RULE(db.query, (Point, Reason),
             db.err_unverified(Point, Reason) <=
                 db.err_fallthrough(Point, Reason));
+    DL_RULE(db.query, (Point, Reason),
+            db.err_unverified(Point, Reason) <=
+                db.err_contract_mismatch(Point, Reason));
 }
 
 }

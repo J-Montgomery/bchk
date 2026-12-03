@@ -1049,3 +1049,14 @@ TEST(FlowNestedRole, MoveInnerOwnerUnderSharedIsRejected) {
 TEST(FlowNestedRole, WriteThroughMutableBorrowOfMutableBorrowIsAccepted) {
     expectSafe("void c(int *MUT_BORROW *MUT_BORROW p) { **p = 1; }");
 }
+
+TEST(FlowRedecl, ParameterRoleMismatchIsRejected) {
+    expectRejected("void take(int *BORROW p);"
+                   "void take(int *OWNER p) { (void)p; }",
+                   "err_contract_mismatch");
+}
+
+TEST(FlowRedecl, MatchingParameterRolesAreAccepted) {
+    expectSafe("void take(int *BORROW p);"
+               "void take(int *BORROW p) { (void)p; }");
+}
