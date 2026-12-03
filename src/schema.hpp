@@ -166,6 +166,8 @@
     X(moved_before, 2)                                                         \
     X(moved_after, 2)                                                          \
     X(ended_before, 2)                                                         \
+    X(freed_after, 2)                                                          \
+    X(freed_before, 2)                                                         \
     X(ended_after, 2)                                                          \
     X(pointer_slot, 1)                                                         \
     X(slot_name, 2)                                                            \
@@ -226,7 +228,12 @@
     X(bound_covered, 3)                                                        \
     X(inferred_return, 2)                                                      \
     X(has_escape, 2)                                                           \
-    X(reborrow_value, 1)
+    X(reborrow_value, 1)                                                       \
+    X(alloc_fn, 1)                                                             \
+    X(release_fn, 1)                                                           \
+    X(alloc_result, 1)                                                         \
+    X(alloc_value, 1)                                                          \
+    X(has_summary, 1)
 
 #define BCHK_ERR_RELATIONS(X)                                                  \
     X(err_unverified, 2)                                                       \

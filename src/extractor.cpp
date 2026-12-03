@@ -218,7 +218,7 @@ class FactExtractorVisitor
 
     Sym placeForVar(const VarDecl *vd);
     Sym functionSym(const FunctionDecl *fd);
-    Sym returnEntity(Sym fn);
+    Sym returnEntity(Sym fn, bool external);
     Sym fieldSym(const clang::FieldDecl *fd);
     const clang::NamedDecl *findMember(const clang::RecordDecl *record,
                                        std::string_view name) const;
@@ -530,12 +530,14 @@ Sym FactExtractorVisitor::functionSym(const FunctionDecl *fd) {
     return sym;
 }
 
-Sym FactExtractorVisitor::returnEntity(Sym fn) {
+Sym FactExtractorVisitor::returnEntity(Sym fn, bool external) {
     if (const auto found = return_entities.find(fn);
         found != return_entities.end()) {
         return found->second;
     }
-    const Sym entity = interner.freshen("return:" + std::to_string(fn));
+    const Sym entity =
+        external ? interner.intern("return:" + std::to_string(fn))
+                 : interner.freshen("return:" + std::to_string(fn));
     return_entities[fn] = entity;
     return entity;
 }
@@ -600,8 +602,17 @@ void FactExtractorVisitor::handleFunction(const FunctionDecl *fd) {
     }
     collectAnnotations(fd, fn, fd, point);
 
-    const clang::QualType return_type = fd->getReturnType();
-    const Sym ret = returnEntity(fn);
+    clang::QualType return_type = fd->getReturnType();
+    if (const clang::TypeSourceInfo *info = fd->getTypeSourceInfo()) {
+        const auto fn_loc =
+            info->getTypeLoc().getAs<clang::FunctionTypeLoc>();
+        if (!fn_loc.isNull() && !fn_loc.getReturnLoc().isNull()) {
+            return_type = fn_loc.getReturnLoc().getType();
+        }
+    }
+    const Sym ret =
+        returnEntity(fn, fd->getFormalLinkage() ==
+                            clang::Linkage::External);
     facts.fn_return_entity.push_back({fn, ret});
     facts.fn_return_type.push_back({fn, typeSym(return_type)});
     facts.decl_written_type.push_back({ret, typeSym(return_type)});
@@ -805,9 +816,15 @@ Sym FactExtractorVisitor::placeForVar(const VarDecl *vd) {
         const auto *owner =
             clang::dyn_cast<FunctionDecl>(param->getDeclContext());
         const Sym fn = owner != nullptr ? functionSym(owner) : current_fn_sym;
-        place =
-            interner.freshen("param:" + std::to_string(fn) + ":" +
-                             std::to_string(param->getFunctionScopeIndex()));
+        if (owner != nullptr &&
+            owner->getFormalLinkage() == clang::Linkage::External) {
+            place = interner.intern("param:" + std::to_string(fn) + ":" +
+                                    std::to_string(param->getFunctionScopeIndex()));
+        } else {
+            place =
+                interner.freshen("param:" + std::to_string(fn) + ":" +
+                                 std::to_string(param->getFunctionScopeIndex()));
+        }
     } else if (vd->hasExternalStorage() && vd->isLocalVarDecl()) {
         if (const auto found = global_names.find(name);
             found != global_names.end()) {
@@ -3462,6 +3479,9 @@ void FactExtractorVisitor::checkAttributes(const clang::Decl *decl, Sym entity,
     case clang::attr::Aligned:
     case clang::attr::Restrict:
     case clang::attr::Builtin:
+    case clang::attr::AllocSize:
+    case clang::attr::AllocAlign:
+    case clang::attr::NonNull:
         return;
     default:
         break;

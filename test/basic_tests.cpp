@@ -586,6 +586,39 @@ TEST(Inference, DeclaredReturnMustCoverInferred) {
                    "err_effect_uncovered");
 }
 
+TEST(Allocation, LeakIsRejected) {
+    expectRejected("void *OWNER alloc(unsigned long n);"
+                   "void f(void) { void *OWNER p = alloc(1); (void)p; }",
+                   "err_leak");
+}
+
+TEST(Allocation, FreeConsumesOwner) {
+    expectSafe("void *OWNER alloc(unsigned long n);"
+               "DESTROY void release(void *OWNER p);"
+               "void f(void) { void *OWNER p = alloc(1); release(p); }");
+}
+
+TEST(Allocation, DoubleFreeIsRejected) {
+    expectRejected("void *OWNER alloc(unsigned long n);"
+                   "DESTROY void release(void *OWNER p);"
+                   "void f(void) { void *OWNER p = alloc(1); release(p);"
+                   " release(p); }",
+                   "err_double_free");
+}
+
+TEST(Allocation, AliasAfterFreeIsRejected) {
+    expectRejected("void *OWNER alloc(unsigned long n);"
+                   "DESTROY void release(void *OWNER p);"
+                   "void f(void) { void *OWNER p = alloc(1);"
+                   " void *BORROW b = p; release(p);"
+                   " int *BORROW q = b; (void)q; }",
+                   "err_uaf");
+}
+
+TEST(Allocation, StackOwnerIsNotALeak) {
+    expectSafe("void f(void) { int x = 0; int *OWNER p = &x; (void)p; }");
+}
+
 TEST(BannedDecl, ThreadStorageIsRejected) {
     expectCases({
         {"_Thread_local int @;", {"err_banned_decl"}},
