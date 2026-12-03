@@ -702,3 +702,56 @@ TEST(FlowPlace, ConstantOwnerIndexStoreIsAccepted) {
                "  (void)a;"
                "}");
 }
+
+TEST(FlowRoleConversion, SharedToMutableIsRejected) {
+    expectRejected("void f(void) {"
+                   "  int x = 0;"
+                   "  int *BORROW b = &x;"
+                   "  int *MUT_BORROW m = b;"
+                   "  int v = *m;"
+                   "  (void)v;"
+                   "}",
+                   "err_role_conversion");
+}
+
+TEST(FlowRoleConversion, SharedToOwnerIsRejected) {
+    expectRejected("void f(void) {"
+                   "  int x = 0;"
+                   "  int *BORROW b = &x;"
+                   "  int *OWNER p = b;"
+                   "  (void)p;"
+                   "}",
+                   "err_role_conversion");
+}
+
+TEST(FlowRoleConversion, MutableToOwnerIsRejected) {
+    expectRejected("void f(void) {"
+                   "  int x = 0;"
+                   "  int *MUT_BORROW m = &x;"
+                   "  int *OWNER p = m;"
+                   "  (void)p;"
+                   "}",
+                   "err_role_conversion");
+}
+
+TEST(FlowRoleConversion, MutableToBorrowIsAccepted) {
+    expectSafe("void f(void) {"
+               "  int x = 0;"
+               "  int *MUT_BORROW m = &x;"
+               "  int *BORROW b = m;"
+               "  int v = *b;"
+               "  (void)v;"
+               "}");
+}
+
+TEST(FlowRoleConversion, SharedAssignmentToMutableIsRejected) {
+    expectRejected("void f(void) {"
+                   "  int x = 0;"
+                   "  int *BORROW b = &x;"
+                   "  int *MUT_BORROW m;"
+                   "  m = b;"
+                   "  int v = *m;"
+                   "  (void)v;"
+                   "}",
+                   "err_role_conversion");
+}

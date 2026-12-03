@@ -641,6 +641,38 @@ void buildErrorRules(Database &db, Interner &interner) {
                 db.event_load(Point, Slot, Value),
             db.slot_alias(Point, Slot, Origin), db.mut_borrow_place(Slot),
             db.pointer_slot(Slot));
+    DL_RULE(db.query, (Point, Slot, Value),
+            db.shared_value(Value) <= db.event_load(Point, Slot, Value),
+            db.borrow_place(Slot), db.pointer_slot(Slot));
+    DL_RULE(db.query, (Point, Slot, Value),
+            db.mutable_value(Value) <= db.event_load(Point, Slot, Value),
+            db.mut_borrow_place(Slot), db.pointer_slot(Slot));
+    DL_RULE(db.query, (Result, Point, Place, Rhs),
+            db.shared_value(Result) <=
+                db.assign_value(Result, Point, Place, Rhs),
+            db.shared_value(Rhs));
+    DL_RULE(db.query, (Result, Point, Place, Rhs),
+            db.mutable_value(Result) <=
+                db.assign_value(Result, Point, Place, Rhs),
+            db.mutable_value(Rhs));
+    DL_RULE(db.query, (Value, Source, Kind, Type),
+            db.shared_value(Value) <= db.value_cast(Value, Source, Kind, Type),
+            db.shared_value(Source));
+    DL_RULE(db.query, (Value, Source, Kind, Type),
+            db.mutable_value(Value) <= db.value_cast(Value, Source, Kind, Type),
+            db.mutable_value(Source));
+    DL_RULE(db.query, (Value, Cond, Yes, No),
+            db.shared_value(Value) <= db.value_select(Value, Cond, Yes, No),
+            db.shared_value(Yes));
+    DL_RULE(db.query, (Value, Cond, Yes, No),
+            db.shared_value(Value) <= db.value_select(Value, Cond, Yes, No),
+            db.shared_value(No));
+    DL_RULE(db.query, (Value, Cond, Yes, No),
+            db.mutable_value(Value) <= db.value_select(Value, Cond, Yes, No),
+            db.mutable_value(Yes));
+    DL_RULE(db.query, (Value, Cond, Yes, No),
+            db.mutable_value(Value) <= db.value_select(Value, Cond, Yes, No),
+            db.mutable_value(No));
     DL_RULE(db.query, (Point, Origin),
             db.demand_shared(Point, Origin) <=
                 db.use_shared(Point, Origin));
@@ -798,6 +830,37 @@ void buildErrorRules(Database &db, Interner &interner) {
             db.err_inexact_slot(Point, Name) <= db.move_source(Point, Slot),
             db.place_weak(Slot), db.slot_name(Slot, Name));
 
+    DL_RULE(db.query, (Point, Name, Place, Value),
+            db.err_role_conversion(Point, Name) <=
+                db.event_bind(Point, Place, Value),
+            db.owner_place(Place), db.shared_value(Value),
+            db.slot_name(Place, Name));
+    DL_RULE(db.query, (Point, Name, Place, Value),
+            db.err_role_conversion(Point, Name) <=
+                db.event_store(Point, Place, Value),
+            db.owner_place(Place), db.shared_value(Value),
+            db.slot_name(Place, Name));
+    DL_RULE(db.query, (Point, Name, Place, Value),
+            db.err_role_conversion(Point, Name) <=
+                db.event_bind(Point, Place, Value),
+            db.mut_borrow_place(Place), db.shared_value(Value),
+            db.slot_name(Place, Name));
+    DL_RULE(db.query, (Point, Name, Place, Value),
+            db.err_role_conversion(Point, Name) <=
+                db.event_store(Point, Place, Value),
+            db.mut_borrow_place(Place), db.shared_value(Value),
+            db.slot_name(Place, Name));
+    DL_RULE(db.query, (Point, Name, Place, Value),
+            db.err_role_conversion(Point, Name) <=
+                db.event_bind(Point, Place, Value),
+            db.owner_place(Place), db.mutable_value(Value),
+            db.slot_name(Place, Name));
+    DL_RULE(db.query, (Point, Name, Place, Value),
+            db.err_role_conversion(Point, Name) <=
+                db.event_store(Point, Place, Value),
+            db.owner_place(Place), db.mutable_value(Value),
+            db.slot_name(Place, Name));
+
     DL_RULE(db.query, (Parent, Name, First, Second, FirstIndex, SecondIndex,
                       Kind, WritePoint, Place, AccessPoint, Other),
             db.err_sequencing(Parent, Name) <=
@@ -890,6 +953,9 @@ void buildErrorRules(Database &db, Interner &interner) {
     DL_RULE(db.query, (Point, Reason),
             db.err_unverified(Point, Reason) <=
                 db.err_inexact_slot(Point, Reason));
+    DL_RULE(db.query, (Point, Reason),
+            db.err_unverified(Point, Reason) <=
+                db.err_role_conversion(Point, Reason));
 }
 
 }
