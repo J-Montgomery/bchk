@@ -29,6 +29,7 @@ void buildErrorRules(Database &db, Interner &interner) {
     const Sym mut_borrow_role = interner.intern("mut_borrow");
     const Sym uninitialized_value = interner.intern("uninitialized");
     const Sym null_label = interner.intern("null");
+    const Sym return_target = interner.intern("return");
     const Sym unsequenced_kind = interner.intern("unsequenced");
     const Sym indeterminate_kind = interner.intern("indeterminate");
     const Sym array_kind = interner.intern("array");
@@ -65,6 +66,9 @@ void buildErrorRules(Database &db, Interner &interner) {
     };
     auto is_null_label = [null_label](Sym label) {
         return label == null_label;
+    };
+    auto is_return_target = [return_target](Sym target) {
+        return target == return_target;
     };
     auto is_owner_role = [owner_role](Sym role) { return role == owner_role; };
     auto is_not_owner_role = [owner_role](Sym role) {
@@ -808,6 +812,36 @@ void buildErrorRules(Database &db, Interner &interner) {
             db.value_origin_of(Value, Origin), db.pointer_slot(Slot),
             !db.uninit_before(Point, Slot), !db.moved_before(Point, Slot),
             !db.ended_before(Point, Slot));
+    DL_RULE(db.query, (Point, Slot, Origin, From),
+            db.slot_alias(Point, Slot, Origin) <=
+                db.flow_edge(From, Point),
+            db.slot_alias(From, Slot, Origin), db.pointer_slot(Slot),
+            !db.strong_at(Point, Slot), !db.uninit_before(Point, Slot),
+            !db.moved_before(Point, Slot), !db.ended_before(Point, Slot));
+    DL_RULE(db.query, (Call, Fn, Start, Mid, SourceIndex, TargetIndex,
+                      SourceValue, Origin, Place),
+            db.slot_alias(Mid, Place, Origin) <=
+                db.fn_call(Call, Fn, Start), db.value_point(Call, Mid),
+            db.fn_lifetime_bound(Fn, SourceIndex, TargetIndex),
+            db.call_arg(Call, SourceIndex, SourceValue),
+            db.value_origin_of(SourceValue, Origin),
+            db.call_store_place(Call, TargetIndex, Place));
+    DL_RULE(db.query, (Call, Fn, Start, Mid, SourceIndex, Target, SourceValue,
+                      Origin),
+            db.slot_alias(Mid, Target, Origin) <=
+                db.fn_call(Call, Fn, Start), db.value_point(Call, Mid),
+            db.fn_lifetime_bound(Fn, SourceIndex, Target),
+            db.call_arg(Call, SourceIndex, SourceValue),
+            db.value_origin_of(SourceValue, Origin), db.global_var(Target));
+    DL_RULE(db.query, (Call, Fn, Start, SourceIndex, Target, SourceValue,
+                      Origin, Result),
+            db.value_origin_of(Result, Origin) <=
+                db.fn_call(Call, Fn, Start),
+            db.fn_lifetime_bound(Fn, SourceIndex, Target),
+            db.call_arg(Call, SourceIndex, SourceValue),
+            db.value_origin_of(SourceValue, Origin),
+            db.value_call(Result, Call),
+            df::datalog::where<Target>(is_return_target));
     DL_RULE(db.query, (Point, Slot, Origin),
             db.shared_loan(Point, Origin) <= db.slot_alias(Point, Slot, Origin),
             db.borrow_place(Slot));

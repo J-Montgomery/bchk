@@ -311,6 +311,34 @@ TEST(CallRoles, WeakerRolesAreAccepted) {
     });
 }
 
+TEST(CallBounds, OutTargetUseWithinLifetimeIsAccepted) {
+    expectSafe("void keep(int *BORROW p LIFETIME_BOUND(out),"
+               " int *BORROW *MUT_BORROW out);"
+               "void f(void) { int x = 0; int *BORROW r = 0;"
+               " keep(&x, &r); int v = *r; (void)v; }");
+}
+
+TEST(CallBounds, OutTargetEscapeIsRejected) {
+    expectRejected("void keep(int *BORROW p LIFETIME_BOUND(out),"
+                   " int *BORROW *MUT_BORROW out);"
+                   "void f(void) { int *BORROW r = 0;"
+                   " { int x = 0; keep(&x, &r); } int v = *r; (void)v; }",
+                   "err_uaf");
+}
+
+TEST(CallBounds, ResultUseWithinLifetimeIsAccepted) {
+    expectSafe("int *BORROW get(int *BORROW p LIFETIME_BOUND(return));"
+               "void f(void) { int x = 0; int *BORROW r = get(&x);"
+               " int v = *r; (void)v; }");
+}
+
+TEST(CallBounds, ResultEscapeIsRejected) {
+    expectRejected("int *BORROW get(int *BORROW p LIFETIME_BOUND(return));"
+                   "void f(void) { int *BORROW r = 0;"
+                   " { int x = 0; r = get(&x); } int v = *r; (void)v; }",
+                   "err_uaf");
+}
+
 TEST(BannedDecl, ThreadStorageIsRejected) {
     expectCases({
         {"_Thread_local int @;", {"err_banned_decl"}},
