@@ -2737,7 +2737,9 @@ Sym FactExtractorVisitor::valueOfExpr(const clang::Expr *expr) {
 Sym FactExtractorVisitor::decodeExpr(const clang::Expr *expr,
                                      const Points &points) {
     if (expr == nullptr) {
-        return unknownValue(points.mid);
+        const Sym value = unknownValue(points.mid);
+        facts.value_point.push_back({value, points.mid});
+        return value;
     }
     const clang::Expr *e = expr->IgnoreParens();
     Sym value = -1;
@@ -3128,6 +3130,7 @@ Sym FactExtractorVisitor::decodeExpr(const clang::Expr *expr,
     if (value < 0) {
         value = unknownValue(points.mid);
     }
+    facts.value_point.push_back({value, points.mid});
     emitValueType(value, expr->getType());
     if (expr->getType()->isRecordType() && !expr->isLValue() &&
         typeContainsArrayMember(expr->getType())) {

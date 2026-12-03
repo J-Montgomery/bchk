@@ -44,6 +44,7 @@
     X(event_return, 3)                                                         \
     X(event_return_place, 3)                                                   \
     X(value_type, 2)                                                           \
+    X(value_point, 2)                                                          \
     X(value_temp, 2)                                                           \
     X(value_const, 2)                                                          \
     X(value_literal, 2)                                                        \
@@ -137,10 +138,16 @@
     X(mut_borrow_place, 1)                                                     \
     X(shared_loan, 2)                                                          \
     X(mutable_loan, 2)                                                         \
-    X(return_borrow, 1)
+    X(return_borrow, 1)                                                        \
+    X(operand_within, 2)                                                       \
+    X(seq_point, 3)                                                            \
+    X(write_at, 2)                                                             \
+    X(access_at, 2)                                                            \
+    X(place_overlap, 2)
 
 #define BCHK_ERR_RELATIONS(X)                                                  \
     X(err_unverified, 2)                                                       \
+    X(err_sequencing, 2)                                                       \
     X(err_unbodied_fn, 2)                                                      \
     X(err_banned_decl, 2)                                                      \
     X(err_ptr_missing_role, 2)                                                 \

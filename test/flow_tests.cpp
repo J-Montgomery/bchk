@@ -399,3 +399,52 @@ TEST(FlowLoan, MutationBeforeBorrowIsAccepted) {
                "  (void)b;"
                "}");
 }
+
+TEST(FlowSequencing, UnsequencedReadAndStoreIsRejected) {
+    expectRejected("void f(void) {"
+                   "  int x = 0;"
+                   "  int *BORROW p = &x;"
+                   "  int y = *p + (p = 0);"
+                   "  (void)y;"
+                   "}",
+                   "err_sequencing");
+}
+
+TEST(FlowSequencing, UnsequencedTwoStoresAreRejected) {
+    expectRejected("void f(void) {"
+                   "  int x = 0;"
+                   "  int *BORROW p = &x;"
+                   "  int c = ((p = &x) == (p = &x));"
+                   "  (void)c;"
+                   "}",
+                   "err_sequencing");
+}
+
+TEST(FlowSequencing, UnsequencedReadsAreAccepted) {
+    expectSafe("void f(void) {"
+               "  int x = 0;"
+               "  int *BORROW p = &x;"
+               "  int y = *p + *p;"
+               "  (void)y;"
+               "}");
+}
+
+TEST(FlowSequencing, UnsequencedCallArgumentConflictIsRejected) {
+    expectRejected("void g(int *BORROW a, int *BORROW b);"
+                   "void f(void) {"
+                   "  int x = 0;"
+                   "  int y = 0;"
+                   "  int *BORROW p = &x;"
+                   "  g(p, (p = &y));"
+                   "}",
+                   "err_sequencing");
+}
+
+TEST(FlowSequencing, SequencePointHidesConflict) {
+    expectSafe("void f(void) {"
+               "  int x = 0;"
+               "  int *BORROW p = &x;"
+               "  int y = (p = &x, *p);"
+               "  (void)y;"
+               "}");
+}

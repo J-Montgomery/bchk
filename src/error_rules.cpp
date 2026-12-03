@@ -28,6 +28,8 @@ void buildErrorRules(Database &db, Interner &interner) {
     const Sym borrow_role = interner.intern("borrow");
     const Sym mut_borrow_role = interner.intern("mut_borrow");
     const Sym uninitialized_value = interner.intern("uninitialized");
+    const Sym unsequenced_kind = interner.intern("unsequenced");
+    const Sym indeterminate_kind = interner.intern("indeterminate");
 
     auto is_outer_level = [level0](Sym level) { return level == level0; };
     auto is_user_provenance = [system](Sym prov) { return prov != system; };
@@ -74,6 +76,12 @@ void buildErrorRules(Database &db, Interner &interner) {
                std::any_of(text.begin(), text.end(), [](unsigned char c) {
                    return std::isdigit(c) == 0;
                });
+    };
+    auto is_unsequenced = [unsequenced_kind](Sym kind) {
+        return kind == unsequenced_kind;
+    };
+    auto is_indeterminate = [indeterminate_kind](Sym kind) {
+        return kind == indeterminate_kind;
     };
 
     DL_RULE(db.query, (Entity, Level, Role),
@@ -236,6 +244,37 @@ void buildErrorRules(Database &db, Interner &interner) {
     DL_RULE(db.query, (Place, Base, Index),
             db.place_weak(Place) <= db.place_index(Place, Base, Index),
             df::datalog::where<Index>(is_dynamic_index));
+
+    DL_RULE(db.query, (Place), db.place_overlap(Place, Place) <=
+                                     db.known_place(Place));
+    DL_RULE(db.query, (First, Second),
+            db.place_overlap(First, Second) <=
+                db.place_contains(First, Second));
+    DL_RULE(db.query, (First, Second),
+            db.place_overlap(First, Second) <=
+                db.place_contains(Second, First));
+
+    DL_RULE(db.query, (Value, Parent, Index),
+            db.operand_within(Value, Parent) <=
+                db.operand(Parent, Value, Index));
+    DL_RULE(db.query, (Value, Parent, Mid, Index),
+            db.operand_within(Value, Parent) <=
+                db.operand(Parent, Mid, Index),
+            db.operand_within(Value, Mid));
+    DL_RULE(db.query, (Parent, Child, Point, Index),
+            db.seq_point(Parent, Child, Point) <=
+                db.operand(Parent, Child, Index),
+            db.value_point(Child, Point));
+    DL_RULE(db.query, (Parent, Child, Value, Point, Index),
+            db.seq_point(Parent, Child, Point) <=
+                db.operand(Parent, Child, Index),
+            db.operand_within(Value, Child), db.value_point(Value, Point));
+    DL_RULE(db.query, (Point, Place, Value),
+            db.write_at(Point, Place) <= db.event_store(Point, Place, Value));
+    DL_RULE(db.query, (Point, Place),
+            db.write_at(Point, Place) <= db.move_source(Point, Place));
+    DL_RULE(db.query, (Point, Place, Value),
+            db.access_at(Point, Place) <= db.event_load(Point, Place, Value));
 
     DL_RULE(db.query, (Place, Level, Role),
             db.owner_place(Place) <= db.role_resolved(Place, Level, Role),
@@ -552,6 +591,46 @@ void buildErrorRules(Database &db, Interner &interner) {
             db.decl_form(Origin, Form), df::datalog::where<Form>(is_frame_form),
             db.slot_name(Slot, Name));
 
+    DL_RULE(db.query, (Parent, Name, First, Second, FirstIndex, SecondIndex,
+                      Kind, WritePoint, Place, AccessPoint, Other),
+            db.err_sequencing(Parent, Name) <=
+                db.operand(Parent, First, FirstIndex),
+            db.operand(Parent, Second, SecondIndex),
+            df::datalog::where<First, Second>(points_differ),
+            db.sequencing(Parent, Kind),
+            df::datalog::where<Kind>(is_unsequenced),
+            db.seq_point(Parent, First, WritePoint),
+            db.write_at(WritePoint, Place),
+            db.seq_point(Parent, Second, AccessPoint),
+            db.access_at(AccessPoint, Other),
+            db.place_overlap(Place, Other), db.slot_name(Place, Name));
+    DL_RULE(db.query, (Parent, Name, First, Second, FirstIndex, SecondIndex,
+                      Kind, FirstPoint, Place, SecondPoint, Other),
+            db.err_sequencing(Parent, Name) <=
+                db.operand(Parent, First, FirstIndex),
+            db.operand(Parent, Second, SecondIndex),
+            df::datalog::where<First, Second>(points_differ),
+            db.sequencing(Parent, Kind),
+            df::datalog::where<Kind>(is_unsequenced),
+            db.seq_point(Parent, First, FirstPoint),
+            db.write_at(FirstPoint, Place),
+            db.seq_point(Parent, Second, SecondPoint),
+            db.write_at(SecondPoint, Other),
+            db.place_overlap(Place, Other), db.slot_name(Place, Name));
+    DL_RULE(db.query, (Parent, Name, First, Second, FirstIndex, SecondIndex,
+                      Kind, MovePoint, Place, AccessPoint, Other),
+            db.err_sequencing(Parent, Name) <=
+                db.operand(Parent, First, FirstIndex),
+            db.operand(Parent, Second, SecondIndex),
+            df::datalog::where<First, Second>(points_differ),
+            db.sequencing(Parent, Kind),
+            df::datalog::where<Kind>(is_indeterminate),
+            db.seq_point(Parent, First, MovePoint),
+            db.move_source(MovePoint, Place),
+            db.seq_point(Parent, Second, AccessPoint),
+            db.access_at(AccessPoint, Other),
+            db.place_overlap(Place, Other), db.slot_name(Place, Name));
+
     DL_RULE(db.query, (Point, Reason),
             db.err_extract(Point, Reason) <= db.extract_failure(Point, Reason));
     DL_RULE(db.query, (Point, Fn, Call, CallPoint),
@@ -595,6 +674,9 @@ void buildErrorRules(Database &db, Interner &interner) {
     DL_RULE(db.query, (Point, Reason),
             db.err_unverified(Point, Reason) <=
                 db.err_borrow_moved(Point, Reason));
+    DL_RULE(db.query, (Point, Reason),
+            db.err_unverified(Point, Reason) <=
+                db.err_sequencing(Point, Reason));
 }
 
 }
