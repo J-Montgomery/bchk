@@ -389,6 +389,27 @@ TEST(CallBounds, ResultEscapeIsRejected) {
                    "err_uaf");
 }
 
+TEST(CallBounds, BorrowedResultNeedsASource) {
+    expectRejected("int *BORROW pick2(int *BORROW a);"
+                   "void f(void) { int x = 0;"
+                   " int *BORROW r = pick2(&x); (void)r; }",
+                   "err_unbound_ptr");
+    expectSafe("int *BORROW pick2(int *BORROW a LIFETIME_BOUND(return));"
+               "void f(void) { int x = 0;"
+               " int *BORROW r = pick2(&x); (void)r; }");
+    expectSafe("int g;"
+               "GLOBALS(returns(g)) int *BORROW cur(void);"
+               "void f(void) { int *BORROW r = cur(); (void)r; }");
+}
+
+TEST(GlobalEffects, MovedGlobalOwnerMustBeRestored) {
+    expectRejected("int *OWNER g;"
+                   "void f(void) { int *OWNER p = g; (void)p; }",
+                   "err_global_poststate");
+    expectSafe("int *OWNER g;"
+               "void f(void) { int *OWNER p = g; g = p; }");
+}
+
 TEST(GlobalEffects, ReadConflictsWithMutableBorrow) {
     expectRejected("int counter;"
                    "GLOBALS(reads(counter)) int peek(void);"

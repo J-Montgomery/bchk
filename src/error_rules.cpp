@@ -296,6 +296,15 @@ void buildErrorRules(Database &db, Interner &interner) {
             !db.fn_defined(Fn), !db.fn_allowed_builtin(Fn),
             db.decl_provenance(Fn, Prov),
             df::datalog::where<Prov>(is_system_provenance));
+    DL_RULE(db.query, (Call, Fn, Start, Mid, Ret, Level, Role, Name),
+            db.err_unbound_ptr(Mid, Name) <=
+                db.fn_call(Call, Fn, Start), db.value_point(Call, Mid),
+            db.fn_return_entity(Fn, Ret),
+            db.role_resolved(Ret, Level, Role),
+            df::datalog::where<Level>(is_outer_level),
+            df::datalog::where<Role>(is_borrow_role),
+            !db.fn_defined(Fn), !db.fn_allowed_builtin(Fn),
+            !db.return_has_source(Fn), db.decl_name(Fn, Name));
 
     DL_RULE(db.query, (From, To),
             db.flow_edge(From, To) <= db.cfg_edge(From, To));
@@ -1047,6 +1056,12 @@ void buildErrorRules(Database &db, Interner &interner) {
             db.effective_return(Fn, Place) <= db.declared_return(Fn, Place));
     DL_RULE(db.query, (Fn, Place),
             db.effective_return(Fn, Place) <= db.inferred_return(Fn, Place));
+    DL_RULE(db.query, (Fn, Source, Target),
+            db.return_has_source(Fn) <=
+                db.effective_bound(Fn, Source, Target),
+            df::datalog::where<Target>(is_return_target));
+    DL_RULE(db.query, (Fn, Place),
+            db.return_has_source(Fn) <= db.declared_return(Fn, Place));
 
     DL_RULE(db.query, (Fn, Place),
             db.has_declared_effect(Fn) <= db.declared_read(Fn, Place));
@@ -1617,6 +1632,16 @@ void buildErrorRules(Database &db, Interner &interner) {
                 db.fn_exit(Fn, Point), db.moved_before(Point, Slot),
             db.deref_base(Slot, Base), db.mut_borrow_place(Base),
             db.slot_name(Base, Name));
+    DL_RULE(db.query, (Fn, Point, Place, Name),
+            db.err_global_poststate(Point, Name) <=
+                db.fn_exit(Fn, Point), db.global_var(Place),
+            db.owner_place(Place), db.moved_before(Point, Place),
+            db.slot_name(Place, Name));
+    DL_RULE(db.query, (Fn, Point, Place, Name),
+            db.err_global_poststate(Point, Name) <=
+                db.fn_exit(Fn, Point), db.global_var(Place),
+            db.owner_place(Place), db.uninit_before(Point, Place),
+            db.slot_name(Place, Name));
     DL_RULE(db.query, (Point, Name, Place, Value, Base, Origin),
             db.err_uaf(Point, Name) <=
                 db.event_load(Point, Place, Value),

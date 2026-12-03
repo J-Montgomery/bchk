@@ -216,6 +216,12 @@ static std::string format_err_init_missing(const std::array<Sym, 2> &args,
         in.lookup(args[1]));
 }
 
+static std::string format_err_global_poststate(const std::array<Sym, 2> &args,
+                                               const Interner &in) {
+    return std::format("global owner has an invalid state at function exit: {}",
+                       in.lookup(args[1]));
+}
+
 static std::string format_err_effect_uncovered(const std::array<Sym, 2> &args,
                                                const Interner &in) {
     return std::format(
