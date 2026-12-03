@@ -348,6 +348,20 @@ TEST(CallRoles, MutableParameterRejectsSharedValue) {
                    "err_role_conversion");
 }
 
+TEST(CallRoles, NonEscapingReborrowKeepsTheParent) {
+    expectSafe("void use(int *MUT_BORROW p);"
+               "void f(void) { int x = 0; int *MUT_BORROW a = &x;"
+               " use(a); *a = 1; }");
+}
+
+TEST(CallRoles, EscapingReborrowMovesTheParent) {
+    expectRejected("int *MUT_BORROW reborrow(int *MUT_BORROW p"
+                   " LIFETIME_BOUND(return));"
+                   "void f(void) { int x = 0; int *MUT_BORROW a = &x;"
+                   " int *MUT_BORROW r = reborrow(a); *a = 1; (void)r; }",
+                   "err_use_after_move");
+}
+
 TEST(CallRoles, WeakerRolesAreAccepted) {
     expectCases({
         {"void take@0(int *BORROW p);"

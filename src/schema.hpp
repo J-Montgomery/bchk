@@ -221,7 +221,9 @@
     X(effective_bound, 3)                                                      \
     X(has_declared_bound, 1)                                                   \
     X(bound_covered, 3)                                                        \
-    X(inferred_return, 2)
+    X(inferred_return, 2)                                                      \
+    X(has_escape, 2)                                                           \
+    X(reborrow_value, 1)
 
 #define BCHK_ERR_RELATIONS(X)                                                  \
     X(err_unverified, 2)                                                       \

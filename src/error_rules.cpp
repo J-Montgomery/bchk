@@ -708,7 +708,8 @@ void buildErrorRules(Database &db, Interner &interner) {
     DL_RULE(db.query, (Point, Place, Value),
             db.move_source(Point, Place) <=
                 db.event_load(Point, Place, Value),
-            db.consumed_mutable(Value), db.mut_borrow_place(Place));
+            db.consumed_mutable(Value), db.mut_borrow_place(Place),
+            !db.reborrow_value(Value));
     DL_RULE(db.query, (Point, Place, Result, Value, Other),
             db.move_source(Point, Place) <=
                 db.assign_value(Result, Point, Place, Value),
@@ -943,6 +944,13 @@ void buildErrorRules(Database &db, Interner &interner) {
             db.value_from_param(Value, Param),
             db.fn_param(Fn, SourceIndex, Param),
             db.place_within(Place, Root), db.global_var(Root));
+    DL_RULE(db.query, (Point, Place, Value, Param, Fn, SourceIndex, Base),
+            db.inferred_bound(Fn, SourceIndex, Base) <=
+                db.event_store(Point, Place, Value),
+            db.value_from_param(Value, Param),
+            db.fn_param(Fn, SourceIndex, Param),
+            db.deref_base(Place, Base), db.global_var(Base),
+            db.pointer_slot(Base));
     DL_RULE(db.query, (Start, Fn, Call, Callee, CalleeSource, CalleeTarget,
                       Arg, Param, SourceIndex, TargetValue, Point,
                       TargetPlace, TargetIndex),
@@ -965,13 +973,21 @@ void buildErrorRules(Database &db, Interner &interner) {
             db.value_from_param(Arg, Param),
             db.fn_param(Fn, SourceIndex, Param),
             db.call_arg(Call, CalleeTarget, TargetValue),
-            db.value_origin_of(TargetValue, Root), db.global_var(Root));
+            db.value_origin(TargetValue, Root), db.global_var(Root));
     DL_RULE(db.query, (Fn, Source, Target),
             db.effective_bound(Fn, Source, Target) <=
                 db.fn_lifetime_bound(Fn, Source, Target));
     DL_RULE(db.query, (Fn, Source, Target),
             db.effective_bound(Fn, Source, Target) <=
                 db.inferred_bound(Fn, Source, Target));
+    DL_RULE(db.query, (Fn, Index, Target),
+            db.has_escape(Fn, Index) <=
+                db.effective_bound(Fn, Index, Target));
+    DL_RULE(db.query, (Fn, Index),
+            db.has_escape(Fn, Index) <= db.fn_retain(Fn, Index));
+    DL_RULE(db.query, (Call, Fn, Start, Index, Value),
+            db.reborrow_value(Value) <= db.fn_call(Call, Fn, Start),
+            db.call_arg(Call, Index, Value), !db.has_escape(Fn, Index));
     DL_RULE(db.query, (Fn, Source, Target),
             db.has_declared_bound(Fn) <=
                 db.fn_lifetime_bound(Fn, Source, Target));
