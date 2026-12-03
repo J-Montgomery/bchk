@@ -14,6 +14,7 @@
     X(extract_failure, 2)                                                      \
     X(fn_decl, 3)                                                              \
     X(fn_defined, 1)                                                           \
+    X(fn_summary, 3)                                                           \
     X(fn_entry, 2)                                                             \
     X(fn_exit, 2)                                                              \
     X(fn_noreturn, 1)                                                          \
@@ -214,4 +215,5 @@
     X(err_contract_init, 2)                                                    \
     X(err_contract_retain, 2)                                                  \
     X(err_contract_conflict, 2)                                                \
+    X(err_summary_conflict, 2)                                                 \
     X(err_unbound_ptr, 2)

@@ -17,6 +17,7 @@
 #include <iostream>
 #include <string>
 #include <unordered_set>
+#include <vector>
 
 #include "dump.hpp"
 #include "interface.hpp"
@@ -104,6 +105,37 @@ class DiagnosticMsg {
     clang::SourceManager src_manager;
 };
 
+static std::vector<std::string>
+summaryCommandLine(const clang::tooling::CompilationDatabase &compilations,
+                   const std::string &source, std::string &directory) {
+    std::vector<std::string> args;
+    const auto commands = compilations.getCompileCommands(source);
+    if (commands.empty()) {
+        return args;
+    }
+    directory = commands.front().Directory;
+    const auto &line = commands.front().CommandLine;
+    for (std::size_t i = 1; i < line.size(); ++i) {
+        const std::string &arg = line[i];
+        if (arg == source) {
+            continue;
+        }
+        if (arg == "-x" || arg == "-o" || arg == "-MF" || arg == "-MT" ||
+            arg == "-MQ" || arg == "-include-pch") {
+            ++i;
+            continue;
+        }
+        if (arg == "-c" || arg == "-S" || arg == "-E" || arg == "-MD" ||
+            arg == "-MMD" || arg == "-MP") {
+            continue;
+        }
+        args.push_back(arg);
+    }
+    args.push_back("-x");
+    args.push_back("c");
+    return args;
+}
+
 int main(int argc, const char **argv) {
     llvm::cl::HideUnrelatedOptions(bchk_category);
     llvm::cl::SetVersionPrinter([](llvm::raw_ostream &os) {
@@ -126,6 +158,23 @@ int main(int argc, const char **argv) {
     // TODO: Load builtin decls
 
     bchk::ExtractedFactSet facts = bchk::generateFacts(tool);
+
+    const std::vector<std::string> sources =
+        options_parser.getSourcePathList();
+    std::vector<std::string> summary_paths(summary_files.begin(),
+                                           summary_files.end());
+    if (!summary_paths.empty()) {
+        std::string summary_dir = ".";
+        std::vector<std::string> summary_args;
+        if (!sources.empty()) {
+            summary_args =
+                summaryCommandLine(options_parser.getCompilations(),
+                                   sources.front(), summary_dir);
+        }
+        bchk::generateSummaryFacts(facts, summary_dir, summary_paths,
+                                   summary_args);
+    }
+
     bchk::Database db;
     std::unordered_set<std::string> disabled(disable_classes.begin(),
                                              disable_classes.end());

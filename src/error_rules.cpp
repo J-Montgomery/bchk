@@ -1047,6 +1047,11 @@ void buildErrorRules(Database &db, Interner &interner) {
             df::datalog::where<Kind>(is_not_pointer_kind),
             db.decl_point(Place, Point), db.decl_name(Place, Name));
 
+    DL_RULE(db.query, (Fn, Point, Source, Name),
+            db.err_summary_conflict(Point, Name) <=
+                db.fn_summary(Fn, Point, Source), db.fn_defined(Fn),
+            db.decl_name(Fn, Name));
+
     DL_RULE(db.query, (Point, Name, Slot, Value, Origin, Form),
             db.err_static_borrow_esc(Point, Name) <=
                 db.event_store(Point, Slot, Value),
@@ -1384,6 +1389,9 @@ void buildErrorRules(Database &db, Interner &interner) {
     DL_RULE(db.query, (Point, Reason),
             db.err_unverified(Point, Reason) <=
                 db.err_contract_conflict(Point, Reason));
+    DL_RULE(db.query, (Point, Reason),
+            db.err_unverified(Point, Reason) <=
+                db.err_summary_conflict(Point, Reason));
 }
 
 }

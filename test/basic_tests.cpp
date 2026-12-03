@@ -138,6 +138,46 @@ TEST(ContractClauses, ClauseTargetsAreResolved) {
     });
 }
 
+TEST(SummaryInput, BodilessSummaryIsAccepted) {
+    const Report report = analyzeWithSummary(
+        "void ext(int *BORROW p); void f(void) { int x = 0; ext(&x); }",
+        "void ext(int *BORROW p);", "accepted");
+    EXPECT_TRUE(report.verified);
+    EXPECT_TRUE(report.errors.empty());
+}
+
+TEST(SummaryInput, SummaryForDefinitionIsRejected) {
+    const Report report = analyzeWithSummary(
+        "void ext(int *BORROW p) {}", "void ext(int *BORROW p);",
+        "conflict");
+    EXPECT_FALSE(report.verified);
+    EXPECT_TRUE(relationPresent(report, "err_summary_conflict"));
+}
+
+TEST(SummaryInput, SummaryBodyIsRejected) {
+    const Report report = analyzeWithSummary("int f(void) { return 0; }",
+                                             "void ext(int *BORROW p) {}",
+                                             "body");
+    EXPECT_FALSE(report.verified);
+    EXPECT_TRUE(relationPresent(report, "err_extract"));
+}
+
+TEST(SummaryInput, MalformedSummaryClauseIsRejected) {
+    const Report report = analyzeWithSummary(
+        "int f(void) { return 0; }",
+        "void ext(int *OWNER *MUT_BORROW out) OUT(4);", "clause");
+    EXPECT_FALSE(report.verified);
+    EXPECT_TRUE(relationPresent(report, "err_extract"));
+}
+
+TEST(SummaryInput, SummaryRoleMismatchIsRejected) {
+    const Report report = analyzeWithSummary(
+        "void ext(int *MUT_BORROW p);", "void ext(int *BORROW p);",
+        "mismatch");
+    EXPECT_FALSE(report.verified);
+    EXPECT_TRUE(relationPresent(report, "err_contract_mismatch"));
+}
+
 TEST(BannedDecl, ThreadStorageIsRejected) {
     expectCases({
         {"_Thread_local int @;", {"err_banned_decl"}},

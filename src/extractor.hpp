@@ -19,11 +19,13 @@ class FactExtractorFactory final
     Facts &facts;
     PointSourceMap &point_loc;
     int next_tu = 0;
+    bool summary = false;
 
   public:
     FactExtractorFactory(Interner &interner, Facts &facts,
-                         PointSourceMap &point_loc)
-        : interner(interner), facts(facts), point_loc(point_loc) {}
+                         PointSourceMap &point_loc, bool summary = false)
+        : interner(interner), facts(facts), point_loc(point_loc),
+          summary(summary) {}
 
     std::unique_ptr<clang::FrontendAction> create();
 };

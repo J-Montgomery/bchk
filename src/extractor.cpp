@@ -175,9 +175,10 @@ class FactExtractorVisitor
     : public clang::RecursiveASTVisitor<FactExtractorVisitor> {
   public:
     FactExtractorVisitor(clang::ASTContext &context, Interner &interner,
-                         Facts &facts, PointSourceMap &point_loc, int tu_id)
+                         Facts &facts, PointSourceMap &point_loc, int tu_id,
+                         bool summary)
         : context(context), interner(interner), facts(facts),
-          point_loc(point_loc), tu_id(tu_id) {}
+          point_loc(point_loc), tu_id(tu_id), summary(summary) {}
 
     bool VisitFunctionDecl(FunctionDecl *fd);
     bool VisitVarDecl(VarDecl *vd);
@@ -302,6 +303,7 @@ class FactExtractorVisitor
     Facts &facts;
     PointSourceMap &point_loc;
     int tu_id;
+    bool summary;
 
     std::string current_fn;
     Sym current_fn_sym = -1;
@@ -366,6 +368,9 @@ bool FactExtractorVisitor::VisitFunctionDecl(FunctionDecl *fd) {
         return true;
     }
     handleFunction(fd);
+    if (fd->doesThisDeclarationHaveABody() && provenance(fd) == "summary") {
+        return false;
+    }
     return true;
 }
 
@@ -543,6 +548,12 @@ void FactExtractorVisitor::handleFunction(const FunctionDecl *fd) {
     facts.fn_linkage.push_back(
         {fn, interner.intern(linkageName(fd->getFormalLinkage()))});
     facts.fn_decl.push_back({fn, point, interner.intern(functionForm(fd))});
+    facts.decl_point.push_back({fn, point});
+    if (provenance_name == "summary") {
+        const std::string file =
+            context.getSourceManager().getFilename(fd->getLocation()).str();
+        facts.fn_summary.push_back({fn, point, interner.intern(file)});
+    }
     if (fd->isNoReturn()) {
         facts.fn_noreturn.push_back({fn});
     }
@@ -587,6 +598,10 @@ void FactExtractorVisitor::handleFunction(const FunctionDecl *fd) {
     if (!fd->doesThisDeclarationHaveABody()) {
         return;
     }
+    if (provenance_name == "summary") {
+        fail(point, "summary file declares a function body");
+        return;
+    }
     facts.fn_defined.push_back({fn});
     if (provenance_name == "system") {
         const Sym unchecked = declPoint(fd, "unchecked-def");
@@ -606,7 +621,7 @@ std::string FactExtractorVisitor::provenance(const clang::Decl *decl) const {
     }
     const clang::SourceManager &sm = context.getSourceManager();
     if (sm.isInMainFile(loc)) {
-        return "user";
+        return summary ? "summary" : "user";
     }
     if (!sm.isInSystemHeader(loc)) {
         return "user";
@@ -3807,17 +3822,19 @@ class FactExtractorConsumer final : public clang::ASTConsumer {
     Facts &facts;
     PointSourceMap &point_loc;
     int tu_id;
+    bool summary;
 
   public:
     FactExtractorConsumer(Interner &interner, Facts &facts,
-                          PointSourceMap &point_loc, int tu_id)
-        : interner(interner), facts(facts), point_loc(point_loc), tu_id(tu_id) {
-    }
+                          PointSourceMap &point_loc, int tu_id, bool summary)
+        : interner(interner), facts(facts), point_loc(point_loc), tu_id(tu_id),
+          summary(summary) {}
 
     void Initialize(clang::ASTContext &ctx) override { context = &ctx; }
 
     void HandleTranslationUnit(clang::ASTContext &ctx) override {
-        FactExtractorVisitor visitor(ctx, interner, facts, point_loc, tu_id);
+        FactExtractorVisitor visitor(ctx, interner, facts, point_loc, tu_id,
+                                     summary);
         visitor.TraverseDecl(ctx.getTranslationUnitDecl());
         visitor.finish();
     }
@@ -3828,23 +3845,24 @@ class FactExtractorAction final : public clang::ASTFrontendAction {
     Facts &facts;
     PointSourceMap &point_loc;
     int tu_id;
+    bool summary;
 
   public:
     FactExtractorAction(Interner &interner, Facts &facts,
-                        PointSourceMap &point_loc, int tu_id)
-        : interner(interner), facts(facts), point_loc(point_loc), tu_id(tu_id) {
-    }
+                        PointSourceMap &point_loc, int tu_id, bool summary)
+        : interner(interner), facts(facts), point_loc(point_loc), tu_id(tu_id),
+          summary(summary) {}
 
     std::unique_ptr<clang::ASTConsumer>
     CreateASTConsumer(clang::CompilerInstance &, llvm::StringRef) override {
-        return std::make_unique<FactExtractorConsumer>(interner, facts,
-                                                       point_loc, tu_id);
+        return std::make_unique<FactExtractorConsumer>(
+            interner, facts, point_loc, tu_id, summary);
     }
 };
 
 std::unique_ptr<clang::FrontendAction> FactExtractorFactory::create() {
     return std::make_unique<FactExtractorAction>(interner, facts, point_loc,
-                                                 ++next_tu);
+                                                 ++next_tu, summary);
 }
 
 }

@@ -186,6 +186,12 @@ static std::string format_err_contract_conflict(const std::array<Sym, 2> &args,
                        in.lookup(args[1]));
 }
 
+static std::string format_err_summary_conflict(const std::array<Sym, 2> &args,
+                                               const Interner &in) {
+    return std::format("summary conflicts with a checked definition: {}",
+                       in.lookup(args[1]));
+}
+
 static std::string format_err_unbound_ptr(const std::array<Sym, 2> &args,
                                           const Interner &in) {
     return std::format("unbound ptr: {}", in.lookup(args[1]));
@@ -290,7 +296,8 @@ bchk::Report analyzeFacts(Database &db, bchk::ExtractedFactSet &fact_set,
 
 // NOLINTNEXTLINE(clang-diagnostic-unused-parameter)
 Report analyzeSrcString(const std::string &c_source,
-                        const std::vector<std::string> &args) {
+                        const std::vector<std::string> &args,
+                        const std::vector<std::string> &summary_paths) {
     Database db;
     Interner interner;
     PointSourceMap point_loc{};
@@ -300,6 +307,7 @@ Report analyzeSrcString(const std::string &c_source,
     tool.mapVirtualFile("input.c", c_source);
 
     bchk::ExtractedFactSet facts = bchk::generateFacts(tool);
+    generateSummaryFacts(facts, ".", summary_paths, args);
     return analyzeFacts(db, facts, {});
 }
 
@@ -324,6 +332,33 @@ ExtractedFactSet generateFacts(clang::tooling::ClangTool &tool) {
             {point, result.interner.intern("front end reported errors")});
     }
     return result;
+}
+
+void generateSummaryFacts(ExtractedFactSet &result,
+                          const std::string &directory,
+                          const std::vector<std::string> &paths,
+                          const std::vector<std::string> &args) {
+    if (paths.empty()) {
+        return;
+    }
+    clang::tooling::FixedCompilationDatabase compilations(directory, args);
+    clang::tooling::ClangTool tool(compilations, paths);
+    tool.appendArgumentsAdjuster(clang::tooling::getInsertArgumentAdjuster(
+        {"-fsyntax-only", "-DBCHK_ANNOTATIONS=1", "-x", "c"},
+        clang::tooling::ArgumentInsertPosition::BEGIN));
+
+    FactExtractorFactory factory(result.interner, result.facts,
+                                 result.point_loc, true);
+    const int status = tool.run(&factory);
+    if (status != 0) {
+        const Sym point = result.interner.freshen("point:summary-failure");
+        result.facts.point.push_back({point});
+        result.facts.point_phase.push_back(
+            {point, result.interner.intern("mid")});
+        result.facts.extract_failure.push_back(
+            {point,
+             result.interner.intern("summary front end reported errors")});
+    }
 }
 
 } // namespace bchk

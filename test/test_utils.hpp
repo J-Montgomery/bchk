@@ -1,6 +1,8 @@
 #pragma once
 
 #include <algorithm>
+#include <filesystem>
+#include <fstream>
 #include <map>
 #include <string>
 #include <vector>
@@ -66,6 +68,22 @@ std::vector<std::string> args = {std::string("-std=c2x"),
                       << "  Actual errors produced:\n"
                       << actual_errors;
     }
+    return report;
+}
+
+[[maybe_unused]] Report analyzeWithSummary(const std::string &source,
+                                           const std::string &summary,
+                                           const std::string &tag) {
+    const std::filesystem::path path =
+        std::filesystem::temp_directory_path() /
+        ("bchk_summary_" + tag + ".h");
+    {
+        std::ofstream out(path);
+        out << include_str << summary;
+    }
+    const Report report =
+        analyzeSrcString(include_str + source, args, {path.string()});
+    std::filesystem::remove(path);
     return report;
 }
 
