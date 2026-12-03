@@ -3683,6 +3683,13 @@ void FactExtractorVisitor::finish() {
         if (vd == nullptr || pending.place < 0 || pending.entry < 0) {
             continue;
         }
+        if (pending.tentative != nullptr) {
+            const VarDecl *tentative = pending.tentative;
+            if (tentative->getFormalLinkage() == clang::Linkage::Internal &&
+                writtenType(tentative)->isIncompleteArrayType()) {
+                fail(pending.entry, "internal tentative array is incomplete");
+            }
+        }
         if (vd->hasInit()) {
             emitInitializer(pending.place, vd->getType(), vd->getInit(),
                             pending.entry, true);

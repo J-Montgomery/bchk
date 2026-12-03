@@ -625,6 +625,11 @@ void buildErrorRules(Database &db, Interner &interner) {
             df::datalog::where<Point, Other>(points_differ));
     DL_RULE(db.query, (Point, Place),
             db.moved_after(Point, Place) <= db.move_source(Point, Place));
+    DL_RULE(db.query, (Point, Dynamic, Slot, Base, Constant, Index),
+            db.moved_after(Point, Dynamic) <= db.move_source(Point, Slot),
+            db.place_index(Slot, Base, Constant),
+            db.place_index(Dynamic, Base, Index), db.place_weak(Dynamic),
+            df::datalog::where<Slot, Dynamic>(points_differ));
     DL_RULE(db.query, (Point, Place),
             db.strong_at(Point, Place) <= db.move_source(Point, Place));
 

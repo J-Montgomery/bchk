@@ -1013,3 +1013,22 @@ TEST(FlowCast, VoidRoundTripIsAccepted) {
                "  (void)c;"
                "}");
 }
+
+TEST(FlowPlace, ConstantIndexMoveMarksDynamicSibling) {
+    expectRejected("void f(int i) {"
+                   "  int x = 0;"
+                   "  int *OWNER a[4];"
+                   "  a[0] = &x;"
+                   "  int *OWNER q = a[0];"
+                   "  int *BORROW r = a[i];"
+                   "  (void)q;"
+                   "  (void)r;"
+                   "}",
+                   "err_use_after_move");
+}
+
+TEST(FlowDecl, InternalTentativeIncompleteArrayIsRejected) {
+    expectRejected("static int a[];"
+                   "void f(void) { (void)a; }",
+                   "err_extract");
+}
