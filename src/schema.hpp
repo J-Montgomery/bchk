@@ -148,6 +148,9 @@
     X(interior_value, 1)                                                       \
     X(demand_shared, 2)                                                        \
     X(demand_mutable, 2)                                                       \
+    X(generation, 2)                                                           \
+    X(stale_before, 2)                                                         \
+    X(stale_after, 2)                                                          \
     X(return_borrow, 1)                                                        \
     X(operand_within, 2)                                                       \
     X(seq_point, 3)                                                            \

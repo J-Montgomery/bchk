@@ -805,3 +805,48 @@ TEST(FlowCast, OwnerArithmeticToOwnerIsRejected) {
                    "}",
                    "err_role_conversion");
 }
+
+TEST(FlowInstance, PointerFromEarlierIterationIsRejected) {
+    expectRejected("void f(int n) {"
+                   "  int *BORROW p = 0;"
+                   "  for (int i = 0; i < n; i++) {"
+                   "    int x = 0;"
+                   "    if (i > 0) { int v = *p; (void)v; }"
+                   "    p = &x;"
+                   "  }"
+                   "}",
+                   "err_uaf");
+}
+
+TEST(FlowInstance, PointerToLoopLocalAfterLoopIsRejected) {
+    expectRejected("void f(int n) {"
+                   "  int *BORROW p = 0;"
+                   "  for (int i = 0; i < n; i++) { int x = 0; p = &x; }"
+                   "  int c = (p == 0);"
+                   "  (void)c;"
+                   "}",
+                   "err_uaf");
+}
+
+TEST(FlowInstance, SameIterationBorrowIsAccepted) {
+    expectSafe("void f(int n) {"
+               "  for (int i = 0; i < n; i++) {"
+               "    int x = 0;"
+               "    int *BORROW q = &x;"
+               "    int v = *q;"
+               "    (void)v;"
+               "  }"
+               "}");
+}
+
+TEST(FlowInstance, ReassignedSlotIsNotStale) {
+    expectSafe("void f(int n) {"
+               "  int *BORROW p = 0;"
+               "  for (int i = 0; i < n; i++) {"
+               "    int x = 0;"
+               "    p = &x;"
+               "    int v = *p;"
+               "    (void)v;"
+               "  }"
+               "}");
+}

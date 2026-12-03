@@ -716,6 +716,19 @@ void buildErrorRules(Database &db, Interner &interner) {
     DL_RULE(db.query, (Point, Next, Origin),
             db.demand_mutable(Point, Origin) <= db.flow_edge(Point, Next),
             db.demand_mutable(Next, Origin));
+    DL_RULE(db.query, (Point, Place, Value),
+            db.generation(Point, Place) <= db.event_bind(Point, Place, Value),
+            db.uninit_value(Value));
+    DL_RULE(db.query, (Point, Slot, Before, Target),
+            db.stale_after(Point, Slot) <= db.generation(Point, Target),
+            db.flow_edge(Before, Point), db.slot_alias(Before, Slot, Target),
+            df::datalog::where<Slot, Target>(points_differ));
+    DL_RULE(db.query, (Point, Slot),
+            db.stale_after(Point, Slot) <= db.stale_before(Point, Slot),
+            !db.strong_at(Point, Slot));
+    DL_RULE(db.query, (Point, Slot, From),
+            db.stale_before(Point, Slot) <= db.flow_edge(From, Point),
+            db.stale_after(From, Slot));
     DL_RULE(db.query, (Point, Slot, Value, Origin, Name),
             db.err_mut_conflict(Point, Name) <=
                 db.event_bind(Point, Slot, Value),
@@ -787,6 +800,18 @@ void buildErrorRules(Database &db, Interner &interner) {
             db.err_uaf(Point, Name) <= db.event_store(Point, Slot, Value),
             db.value_origin_of(Value, Origin), db.ended_before(Point, Origin),
             db.slot_name(Slot, Name));
+    DL_RULE(db.query, (Point, Slot, Value, Name),
+            db.err_uaf(Point, Name) <= db.event_load(Point, Slot, Value),
+            db.pointer_slot(Slot), db.stale_before(Point, Slot),
+            db.slot_name(Slot, Name));
+    DL_RULE(db.query, (Point, Place, Value, Base, Name),
+            db.err_uaf(Point, Name) <= db.event_load(Point, Place, Value),
+            db.deref_base(Place, Base), db.stale_before(Point, Base),
+            db.slot_name(Base, Name));
+    DL_RULE(db.query, (Point, Place, Value, Base, Name),
+            db.err_uaf(Point, Name) <= db.event_store(Point, Place, Value),
+            db.deref_base(Place, Base), db.stale_before(Point, Base),
+            db.slot_name(Base, Name));
     DL_RULE(db.query, (Point, Name, Fn, Value, Origin, Form),
             db.err_dangling_ret(Point, Name) <=
                 db.event_return(Fn, Point, Value),
