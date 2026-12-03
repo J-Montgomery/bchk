@@ -1050,7 +1050,7 @@ void buildErrorRules(Database &db, Interner &interner) {
     DL_RULE(db.query, (Fn, Point, Source, Name),
             db.err_summary_conflict(Point, Name) <=
                 db.fn_summary(Fn, Point, Source), db.fn_defined(Fn),
-            db.decl_name(Fn, Name));
+            !db.fn_trust(Fn), db.decl_name(Fn, Name));
 
     DL_RULE(db.query, (Point, Name, Slot, Value, Origin, Form),
             db.err_static_borrow_esc(Point, Name) <=
@@ -1309,7 +1309,7 @@ void buildErrorRules(Database &db, Interner &interner) {
             db.err_extract(Point, Reason) <= db.extract_failure(Point, Reason));
     DL_RULE(db.query, (Point, Fn, Call, CallPoint),
             db.err_unchecked(Point, Fn) <= db.fn_unchecked(Fn, Point),
-            db.fn_call(Call, Fn, CallPoint));
+            db.fn_call(Call, Fn, CallPoint), !db.fn_trust(Fn));
 
     DL_RULE(db.query, (Point, Reason),
             db.err_unverified(Point, Reason) <= db.err_extract(Point, Reason));

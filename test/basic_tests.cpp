@@ -178,6 +178,40 @@ TEST(SummaryInput, SummaryRoleMismatchIsRejected) {
     EXPECT_TRUE(relationPresent(report, "err_contract_mismatch"));
 }
 
+TEST(Trust, InlineAssemblyIsAcceptedWithTrust) {
+    expectSafe("void f(void) TRUST { __asm__ volatile(\"nop\"); }");
+}
+
+TEST(Trust, InlineAssemblyIsRejectedWithoutTrust) {
+    expectRejected("void f(void) { __asm__ volatile(\"nop\"); }",
+                   "err_extract");
+}
+
+TEST(Trust, MainCanBeTrusted) {
+    expectSafe("int main(void) TRUST { __asm__ volatile(\"nop\"); return 0; }");
+}
+
+TEST(Trust, StaticLocalIsRejected) {
+    expectRejected("void f(void) TRUST { static int x; }", "err_extract");
+}
+
+TEST(Trust, MissingDefinitionIsRejected) {
+    expectRejected("void f(void) TRUST;", "err_extract");
+}
+
+TEST(Trust, MissingRoleIsRejected) {
+    expectRejected("void f(int *p) TRUST {}", "err_ptr_missing_role");
+}
+
+TEST(Trust, SummaryMayBindTrustedDefinition) {
+    const Report report = analyzeWithSummary(
+        "void ext(int *BORROW p) TRUST { __asm__ volatile(\"nop\"); }"
+        "void g(void) { int x = 0; ext(&x); }",
+        "void ext(int *BORROW p);", "trusted");
+    EXPECT_TRUE(report.verified);
+    EXPECT_TRUE(report.errors.empty());
+}
+
 TEST(BannedDecl, ThreadStorageIsRejected) {
     expectCases({
         {"_Thread_local int @;", {"err_banned_decl"}},

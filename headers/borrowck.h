@@ -21,6 +21,7 @@
 #define MAY_INIT(...)                                                          \
     __attribute__((annotate("bc_may_init(" #__VA_ARGS__ ")")))
 #define RETAIN(...) __attribute__((annotate("bc_retain(" #__VA_ARGS__ ")")))
+#define TRUST __attribute__((annotate("bc_trust")))
 
 #else
 
@@ -33,6 +34,7 @@
 #define INIT(...)
 #define MAY_INIT(...)
 #define RETAIN(...)
+#define TRUST
 #define DESTROY
 #define ASSUME_INIT
 

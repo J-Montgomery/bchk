@@ -169,6 +169,23 @@ struct PendingAnnotation {
     std::string text;
 };
 
+class TrustBodyScan : public clang::RecursiveASTVisitor<TrustBodyScan> {
+  public:
+    bool hidden = false;
+
+    bool VisitVarDecl(clang::VarDecl *decl) {
+        if (decl->isStaticLocal()) {
+            hidden = true;
+        }
+        return true;
+    }
+
+    bool VisitFunctionDecl(clang::FunctionDecl *) {
+        hidden = true;
+        return false;
+    }
+};
+
 }
 
 class FactExtractorVisitor
@@ -289,6 +306,7 @@ class FactExtractorVisitor
     std::string provenance(const clang::Decl *decl) const;
     bool isUserCode(const clang::Decl *decl) const;
     bool isTrustedHeader(const clang::Decl *decl) const;
+    bool isTrusted(const FunctionDecl *fd) const;
     void recordLoc(Sym point, const clang::SourceRange range);
     void recordLoc(Sym point, const clang::Decl *decl);
     void declForm(Sym entity, const VarDecl *vd);
@@ -368,7 +386,8 @@ bool FactExtractorVisitor::VisitFunctionDecl(FunctionDecl *fd) {
         return true;
     }
     handleFunction(fd);
-    if (fd->doesThisDeclarationHaveABody() && provenance(fd) == "summary") {
+    if (fd->doesThisDeclarationHaveABody() &&
+        (provenance(fd) == "summary" || isTrusted(fd))) {
         return false;
     }
     return true;
@@ -608,6 +627,11 @@ void FactExtractorVisitor::handleFunction(const FunctionDecl *fd) {
         facts.fn_unchecked.push_back({fn, unchecked});
         return;
     }
+    if (isTrusted(fd)) {
+        const Sym unchecked = declPoint(fd, "unchecked-def");
+        facts.fn_unchecked.push_back({fn, unchecked});
+        return;
+    }
     extractFunction(fd, fn);
 }
 
@@ -645,6 +669,17 @@ bool FactExtractorVisitor::isTrustedHeader(const clang::Decl *decl) const {
 
 bool FactExtractorVisitor::isUserCode(const clang::Decl *decl) const {
     return provenance(decl) != "system";
+}
+
+bool FactExtractorVisitor::isTrusted(const FunctionDecl *fd) const {
+    for (const clang::Attr *attr : fd->attrs()) {
+        const auto *annotation = clang::dyn_cast<clang::AnnotateAttr>(attr);
+        if (annotation != nullptr &&
+            annotation->getAnnotation() == "bc_trust") {
+            return true;
+        }
+    }
+    return false;
 }
 
 Sym FactExtractorVisitor::declPoint(const clang::Decl *decl,
@@ -3312,6 +3347,27 @@ void FactExtractorVisitor::collectAnnotations(const clang::Decl *decl,
                     facts.assume_init.push_back({entity});
                 } else if (!system) {
                     fail(point, "ASSUME_INIT on a non-object");
+                }
+            } else if (text == "bc_trust") {
+                const auto *function = clang::dyn_cast<FunctionDecl>(decl);
+                if (function == nullptr || fn == nullptr) {
+                    if (!system) {
+                        fail(point, "TRUST on a non-function");
+                    }
+                } else if (!function->doesThisDeclarationHaveABody()) {
+                    if (!system) {
+                        fail(point, "TRUST requires a function definition");
+                    }
+                } else {
+                    TrustBodyScan scan;
+                    scan.TraverseStmt(function->getBody());
+                    if (scan.hidden) {
+                        if (!system) {
+                            fail(point, "trusted body declares hidden state");
+                        }
+                    } else {
+                        facts.fn_trust.push_back({entity});
+                    }
                 }
             } else if (text == "bc_destroy" ||
                        text.starts_with("bc_globals(")) {

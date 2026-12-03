@@ -15,6 +15,7 @@
     X(fn_decl, 3)                                                              \
     X(fn_defined, 1)                                                           \
     X(fn_summary, 3)                                                           \
+    X(fn_trust, 1)                                                             \
     X(fn_entry, 2)                                                             \
     X(fn_exit, 2)                                                              \
     X(fn_noreturn, 1)                                                          \
