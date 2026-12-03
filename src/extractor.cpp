@@ -3633,6 +3633,9 @@ Sym FactExtractorVisitor::resolveTarget(const PendingAnnotation &entry,
     if (name == "return") {
         return interner.intern("return");
     }
+    if (!name.empty() && name.front() == '@') {
+        return interner.intern("pseudo:" + name.substr(1));
+    }
     if (name.empty() || name.front() == '@') {
         fail(entry.point, "unsupported lifetime bound target " + name);
         return -1;
@@ -3687,6 +3690,20 @@ FactExtractorVisitor::findMember(const clang::RecordDecl *record,
 Sym FactExtractorVisitor::resolveGlobalPath(const PendingAnnotation &entry,
                                             std::string_view path) {
     const std::string text = trim(path);
+    if (!text.empty() && text.front() == '@') {
+        std::size_t end = 1;
+        while (end < text.size() &&
+               (std::isalnum(static_cast<unsigned char>(text[end])) != 0 ||
+                text[end] == '_' ||
+                static_cast<unsigned char>(text[end]) >= 0x80)) {
+            ++end;
+        }
+        if (end == 1 || end != text.size()) {
+            fail(entry.point, "malformed pseudo-global " + text);
+            return -1;
+        }
+        return interner.intern("pseudo:" + text.substr(1));
+    }
     std::size_t cursor = 0;
     while (cursor < text.size() &&
            identifierPart(static_cast<unsigned char>(text[cursor]))) {
