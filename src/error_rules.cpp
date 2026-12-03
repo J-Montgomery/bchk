@@ -305,11 +305,34 @@ void buildErrorRules(Database &db, Interner &interner) {
             df::datalog::where<Role>(is_borrow_role),
             !db.fn_defined(Fn), !db.fn_allowed_builtin(Fn),
             !db.return_has_source(Fn), db.decl_name(Fn, Name));
+    DL_RULE(db.query, (Call, Fn, Start, Mid, Index, Arg, Origin, End, Cur,
+                      Name),
+            db.err_retain_short(Mid, Name) <=
+                db.fn_call(Call, Fn, Start), db.value_point(Call, Mid),
+            db.fn_retain(Fn, Index), db.call_arg(Call, Index, Arg),
+            db.value_origin_of(Arg, Origin), db.lifetime_end(Origin, End),
+            db.point_fn(Mid, Cur), db.after(Mid, End),
+            !db.fn_exit(Cur, End), !db.body_end_ok(Cur, End),
+            db.slot_name(Origin, Name));
 
     DL_RULE(db.query, (From, To),
             db.flow_edge(From, To) <= db.cfg_edge(From, To));
     DL_RULE(db.query, (From, To),
             db.flow_edge(From, To) <= db.eval_edge(From, To));
+    DL_RULE(db.query, (From, To),
+            db.after(From, To) <= db.flow_edge(From, To));
+    DL_RULE(db.query, (From, To, Next),
+            db.after(From, To) <= db.flow_edge(From, Next),
+            db.after(Next, To));
+    DL_RULE(db.query, (Fn, Entry, Begin, Scope, End),
+            db.fn_body_end(Fn, End) <= db.fn_entry(Fn, Entry),
+            db.flow_edge(Entry, Begin), db.scope_begin(Begin, Scope),
+            db.scope_end(End, Scope));
+    DL_RULE(db.query, (Fn, End),
+            db.body_end_ok(Fn, End) <= db.fn_body_end(Fn, End));
+    DL_RULE(db.query, (Fn, End, Last),
+            db.body_end_ok(Fn, End) <= db.flow_edge(End, Last),
+            db.fn_body_end(Fn, Last));
     DL_RULE(db.query, (Exit, Fn),
             db.reaches_exit(Exit) <= db.fn_exit(Fn, Exit));
     DL_RULE(db.query, (Point, Next, Value),

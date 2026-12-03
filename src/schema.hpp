@@ -122,6 +122,9 @@
     X(banned_type, 1)                                                          \
     X(needs_contract, 1)                                                       \
     X(flow_edge, 2)                                                            \
+    X(after, 2)                                                                \
+    X(fn_body_end, 2)                                                          \
+    X(body_end_ok, 2)                                                          \
     X(known_place, 1)                                                          \
     X(place_contains, 2)                                                       \
     X(place_weak, 1)                                                           \
@@ -265,6 +268,7 @@
     X(err_out_occupied, 2)                                                     \
     X(err_out_slot, 2)                                                         \
     X(err_init_missing, 2)                                                     \
+    X(err_retain_short, 2)                                                     \
     X(err_global_poststate, 2)                                                 \
     X(err_effect_uncovered, 2)                                                 \
     X(err_effect_unknown, 2)                                                   \

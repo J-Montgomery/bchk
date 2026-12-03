@@ -216,6 +216,12 @@ static std::string format_err_init_missing(const std::array<Sym, 2> &args,
         in.lookup(args[1]));
 }
 
+static std::string format_err_retain_short(const std::array<Sym, 2> &args,
+                                           const Interner &in) {
+    return std::format("retained borrow ends before the caller returns: {}",
+                       in.lookup(args[1]));
+}
+
 static std::string format_err_global_poststate(const std::array<Sym, 2> &args,
                                                const Interner &in) {
     return std::format("global owner has an invalid state at function exit: {}",

@@ -362,6 +362,15 @@ TEST(CallRoles, EscapingReborrowMovesTheParent) {
                    "err_use_after_move");
 }
 
+TEST(CallRoles, RetainedBorrowMustOutliveTheCaller) {
+    expectRejected("void keep(int *BORROW p) RETAIN(p);"
+                   "void f(void) { for (int i = 0; i < 1; i++)"
+                   " { int x = 0; keep(&x); } }",
+                   "err_retain_short");
+    expectSafe("void keep(int *BORROW p) RETAIN(p);"
+               "void f(void) { int x = 0; keep(&x); }");
+}
+
 TEST(CallRoles, WeakerRolesAreAccepted) {
     expectCases({
         {"void take@0(int *BORROW p);"
