@@ -319,6 +319,47 @@ static std::string format_err_invalidate_type(const std::array<Sym, 2> &args,
         in.lookup(args[1]));
 }
 
+static std::string format_err_destroy_conflict(const std::array<Sym, 2> &args,
+                                               const Interner &in) {
+    return std::format("type has more than one destroy function: {}",
+                       in.lookup(args[1]));
+}
+
+static std::string format_err_wrong_destroy(const std::array<Sym, 2> &args,
+                                            const Interner &in) {
+    return std::format("wrong destroy function for the pointee type: {}",
+                       in.lookup(args[1]));
+}
+
+static std::string format_err_nested_owner(const std::array<Sym, 2> &args,
+                                           const Interner &in) {
+    return std::format("release with an undischarged nested owner: {}",
+                       in.lookup(args[1]));
+}
+
+static std::string format_err_owner_cycle(const std::array<Sym, 2> &args,
+                                          const Interner &in) {
+    return std::format("ownership cycle: {}", in.lookup(args[1]));
+}
+
+static std::string format_err_lost_root(const std::array<Sym, 2> &args,
+                                        const Interner &in) {
+    return std::format("lost ownership root: {}", in.lookup(args[1]));
+}
+
+static std::string format_err_partial_arg(const std::array<Sym, 2> &args,
+                                          const Interner &in) {
+    return std::format(
+        "argument exposes partial pointer-bearing state: {}",
+        in.lookup(args[1]));
+}
+
+static std::string format_err_partial_ret(const std::array<Sym, 2> &args,
+                                          const Interner &in) {
+    return std::format("return exposes partial pointer-bearing state: {}",
+                       in.lookup(args[1]));
+}
+
 static std::string format_err_unbound_ptr(const std::array<Sym, 2> &args,
                                           const Interner &in) {
     return std::format("unbound ptr: {}", in.lookup(args[1]));

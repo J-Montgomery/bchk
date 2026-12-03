@@ -227,6 +227,7 @@ class FactExtractorVisitor
     Sym typeSym(clang::QualType qt);
     Sym pointerPlace(Sym base, clang::QualType pointee = clang::QualType());
     Sym fieldPlace(Sym base, const clang::FieldDecl *fd);
+    void materializeFields(Sym base, clang::QualType type, unsigned depth = 0);
     Sym indirectFieldPlace(Sym base, const clang::IndirectFieldDecl *fd);
     Sym indexPlace(Sym base, std::string_view index,
                    clang::QualType element_type);
@@ -2104,6 +2105,9 @@ void FactExtractorVisitor::decodeStmt(const Stmt *stmt, const Points &points) {
                 if (place >= 0) {
                     facts.event_return_place.push_back(
                         {current_fn_sym, points.mid, place});
+                    if (value->getType()->isRecordType()) {
+                        materializeFields(place, value->getType());
+                    }
                 }
             } else {
                 facts.cfg_edge.push_back({points.start, points.mid});
@@ -2242,6 +2246,26 @@ Sym FactExtractorVisitor::fieldPlace(Sym base, const clang::FieldDecl *fd) {
     facts.place_name.push_back(
         {child, interner.intern(std::string(interner.lookup(field)))});
     return child;
+}
+
+void FactExtractorVisitor::materializeFields(Sym base, clang::QualType type,
+                                             unsigned depth) {
+    if (base < 0 || type.isNull() || depth > 16) {
+        return;
+    }
+    const clang::QualType canonical = type.getCanonicalType();
+    const auto *record = canonical->getAs<clang::RecordType>();
+    if (record == nullptr || record->getDecl()->isUnion()) {
+        return;
+    }
+    const clang::RecordDecl *definition = record->getDecl()->getDefinition();
+    if (definition == nullptr) {
+        return;
+    }
+    for (const clang::FieldDecl *field : definition->fields()) {
+        const Sym child = fieldPlace(base, field);
+        materializeFields(child, field->getType(), depth + 1);
+    }
 }
 
 Sym FactExtractorVisitor::indirectFieldPlace(
@@ -3455,6 +3479,16 @@ Sym FactExtractorVisitor::decodeExpr(const clang::Expr *expr,
             if (arg_place >= 0) {
                 facts.call_arg_place.push_back({invocation, index, arg_place});
             }
+            if (!address_of && arg_place >= 0 &&
+                arg->getType()->isPointerType()) {
+                const clang::QualType pointee =
+                    arg->getType()->getPointeeType();
+                const Sym deref = pointerPlace(arg_place, pointee);
+                materializeFields(deref, pointee);
+            }
+            if (address_of && arg_place >= 0) {
+                materializeFields(arg_place, arg->getType()->getPointeeType());
+            }
             linkChild(arg, points.start);
         }
         value = freshValue("call-result");
@@ -3671,6 +3705,11 @@ Sym FactExtractorVisitor::decodeExpr(const clang::Expr *expr,
         const Sym temporary = temporaryPlace(expr->getType(), expr);
         facts.value_temp.push_back({value, temporary});
     }
+    if (expr == e && clang::isa<clang::CallExpr>(e) &&
+        expr->getType()->isPointerType()) {
+        const Sym temporary = temporaryPlace(expr->getType(), expr);
+        facts.value_temp.push_back({value, temporary});
+    }
     return value;
 }
 
@@ -3719,6 +3758,18 @@ void FactExtractorVisitor::collectAnnotations(const clang::Decl *decl,
                     } else {
                         facts.fn_trust.push_back({entity});
                     }
+                }
+            } else if (text == "bc_enters" || text == "bc_exits") {
+                if (fn == nullptr ||
+                    !clang::isa<clang::FunctionDecl>(decl)) {
+                    if (!system) {
+                        fail(point, "entry or exit effect on a non-function " +
+                                        text);
+                    }
+                } else if (text == "bc_enters") {
+                    facts.fn_enters.push_back({entity});
+                } else {
+                    facts.fn_exits.push_back({entity});
                 }
             } else if (text == "bc_destroy" ||
                        text.starts_with("bc_globals(")) {

@@ -660,6 +660,35 @@ TEST(Allocation, LeakIsRejected) {
                    "err_leak");
 }
 
+TEST(Allocation, DiscardedResultIsRejected) {
+    expectRejected("void *OWNER alloc(unsigned long n);"
+                   "void f(void) { alloc(1); }",
+                   "err_leak");
+}
+
+TEST(Allocation, VoidCastDiscardIsRejected) {
+    expectRejected("void *OWNER alloc(unsigned long n);"
+                   "void f(void) { (void)alloc(1); }",
+                   "err_leak");
+}
+
+TEST(Allocation, CommaDiscardIsRejected) {
+    expectRejected("void *OWNER alloc(unsigned long n);"
+                   "void f(void) { int v = 0; (void)((alloc(1), v)); }",
+                   "err_leak");
+}
+
+TEST(Allocation, ReturnedResultIsAccepted) {
+    expectSafe("void *OWNER alloc(unsigned long n);"
+               "void *OWNER f(void) { return alloc(1); }");
+}
+
+TEST(Allocation, AssignedResultIsAccepted) {
+    expectSafe("void *OWNER alloc(unsigned long n);"
+               "DESTROY void release(void *OWNER p);"
+               "void f(void) { void *OWNER p = 0; p = alloc(1); release(p); }");
+}
+
 TEST(Allocation, FreeConsumesOwner) {
     expectSafe("void *OWNER alloc(unsigned long n);"
                "DESTROY void release(void *OWNER p);"
@@ -693,6 +722,266 @@ TEST(Allocation, EarlyReturnLeakIsRejected) {
                    "int f(int c) { void *OWNER p = alloc(1);"
                    " if (c) return 1; release(p); return 0; }",
                    "err_leak");
+}
+
+TEST(Destroy, DuplicateDestroyIsRejected) {
+    expectRejected("struct S { int v; };"
+                   "DESTROY void first(struct S *OWNER s);"
+                   "DESTROY void second(struct S *OWNER s);",
+                   "err_destroy_conflict");
+}
+
+TEST(Destroy, TwoGenericReleasesDoNotConflict) {
+    expectSafe("DESTROY void first(void *OWNER p);"
+               "DESTROY void second(void *OWNER p);");
+}
+
+TEST(Destroy, RegisteredDestroyIsRequired) {
+    expectRejected("struct N { struct N *OWNER next; };"
+                   "DESTROY void node_free(struct N *OWNER n);"
+                   "DESTROY void release(void *OWNER p);"
+                   "void f(struct N *OWNER n) { release(n); }",
+                   "err_wrong_destroy");
+}
+
+TEST(Destroy, RegisteredDestroyInsideItselfIsAllowed) {
+    expectSafe("struct N { struct N *OWNER next; };"
+               "DESTROY void node_free(struct N *OWNER n);"
+               "DESTROY void release(void *OWNER p);"
+               "void node_free(struct N *OWNER n) {"
+               " if (n == 0) return; node_free(n->next); release(n); }");
+}
+
+TEST(Destroy, NestedOwnerMustBeReleasedFirst) {
+    expectRejected("struct S { int *OWNER p; };"
+                   "DESTROY void release(void *OWNER p);"
+                   "void f(struct S *OWNER s) { release(s); }",
+                   "err_nested_owner");
+}
+
+TEST(Destroy, NestedOwnerCleanupIsAccepted) {
+    expectSafe("struct S { int *OWNER p; };"
+               "DESTROY void release(void *OWNER p);"
+               "void f(struct S *OWNER s) { release(s->p); release(s); }");
+}
+
+TEST(Destroy, WrongDestroyForFileIsRejected) {
+    const Report report = analyzeWithSummary(
+        "#include <stdio.h>\n"
+        "DESTROY void free(void *OWNER p);\n"
+        "void f(void) { FILE *OWNER file = fopen(\"x\", \"r\"); free(file); }",
+        "#include <stdio.h>\n"
+        "FILE *OWNER fopen(const char *BORROW p, const char *BORROW m);"
+        "DESTROY int fclose(FILE *OWNER stream);",
+        "filedestroy");
+    EXPECT_TRUE(relationPresent(report, "err_wrong_destroy"));
+}
+
+TEST(Termination, ExitCallDiscardsLocalOwner) {
+    const Report report = analyzeWithSummary(
+        "#include <stdlib.h>\n"
+        "void *OWNER alloc(unsigned long n);"
+        "DESTROY void release(void *OWNER p);"
+        "void f(void) { void *OWNER p = alloc(1); exit(0); }",
+        "_Noreturn EXITS void exit(int status);",
+        "exitlocal");
+    EXPECT_TRUE(report.verified);
+}
+
+TEST(Termination, ConditionalExitStillLeaks) {
+    const Report report = analyzeWithSummary(
+        "#include <stdlib.h>\n"
+        "void *OWNER alloc(unsigned long n);"
+        "DESTROY void release(void *OWNER p);"
+        "void f(int c) { void *OWNER p = alloc(1);"
+        " if (c) exit(0); (void)p; }",
+        "_Noreturn EXITS void exit(int status);",
+        "exitbranch");
+    EXPECT_TRUE(relationPresent(report, "err_leak"));
+}
+
+TEST(Termination, ExitFunctionBodyIsAllowed) {
+    expectSafe("void *OWNER alloc(unsigned long n);"
+               "EXITS void cleanup(void) {"
+               " void *OWNER p = alloc(1); (void)p; }");
+}
+
+TEST(Termination, EntryFunctionStillLeaks) {
+    expectRejected("void *OWNER alloc(unsigned long n);"
+                   "ENTERS void init(void) {"
+                   " void *OWNER p = alloc(1); (void)p; }",
+                   "err_leak");
+}
+
+TEST(OwnershipRoots, SelfCycleIsRejected) {
+    expectRejected("struct N { struct N *OWNER next; };"
+                   "void *OWNER alloc(unsigned long n);"
+                   "void f(void) { struct N *OWNER p = alloc(sizeof *p);"
+                   " p->next = 0; p->next = p; }",
+                   "err_owner_cycle");
+}
+
+TEST(OwnershipRoots, TwoNodeCycleIsRejected) {
+    expectRejected("struct N { struct N *OWNER next; };"
+                   "void *OWNER alloc(unsigned long n);"
+                   "void f(void) { struct N *OWNER a = alloc(sizeof *a);"
+                   " struct N *OWNER b = alloc(sizeof *b);"
+                   " a->next = b; b->next = a; }",
+                   "err_owner_cycle");
+}
+
+TEST(OwnershipRoots, DiscardingOwnerSlotLosesRoot) {
+    expectRejected("void *OWNER alloc(unsigned long n);"
+                   "void f(void) { void *OWNER p = alloc(1); p = 0; }",
+                   "err_lost_root");
+}
+
+TEST(OwnershipRoots, NullingOwnedFieldLosesRoot) {
+    expectRejected("struct N { struct N *OWNER next; };"
+                   "void *OWNER alloc(unsigned long n);"
+                   "void f(void) { struct N *OWNER a = alloc(sizeof *a);"
+                   " struct N *OWNER b = alloc(sizeof *b);"
+                   " a->next = b; a->next = 0; }",
+                   "err_lost_root");
+}
+
+TEST(OwnershipRoots, InitializingUninitializedFieldIsAccepted) {
+    expectSafe("struct N { struct N *OWNER next; };"
+               "void init(struct N *MUT_BORROW v) { v->next = 0; }");
+}
+
+TEST(CallBoundary, PartialAddressArgumentIsRejected) {
+    expectRejected("struct S { int x; int *BORROW p; };"
+                   "void take(struct S *BORROW s);"
+                   "void f(void) { struct S s; s.x = 1; take(&s); }",
+                   "err_partial_arg");
+}
+
+TEST(CallBoundary, InitializedAddressArgumentIsAccepted) {
+    expectSafe("struct S { int x; int *BORROW p; };"
+               "void take(struct S *BORROW s);"
+               "void f(void) { struct S s; s.x = 1; s.p = 0; take(&s); }");
+}
+
+TEST(CallBoundary, MovedPointeeArgumentIsRejected) {
+    expectRejected("struct S { int x; int *OWNER p; };"
+                   "void take(struct S *MUT_BORROW s);"
+                   "void f(struct S *MUT_BORROW q) {"
+                   " int *OWNER t = q->p; take(q); (void)t; }",
+                   "err_partial_arg");
+}
+
+TEST(CallBoundary, InitializedPointeeArgumentIsAccepted) {
+    expectSafe("struct S { int x; int *BORROW p; };"
+               "void take(struct S *BORROW s);"
+               "void f(struct S *MUT_BORROW q) {"
+               " q->x = 1; q->p = 0; take(q); }");
+}
+
+TEST(CallBoundary, PartialReturnIsRejected) {
+    expectRejected("struct S { int x; int *BORROW p; };"
+                   "struct S f(void) { struct S s; s.x = 1; return s; }",
+                   "err_partial_ret");
+}
+
+TEST(OwnershipRoots, OverwritingLiveOwnerIsRejected) {
+    expectRejected("void *OWNER alloc(unsigned long n);"
+                   "void f(void) { void *OWNER p = alloc(4); p = alloc(8); }",
+                   "err_lost_root");
+}
+
+TEST(OwnershipRoots, ReassignmentAfterReleaseIsAccepted) {
+    expectSafe("void *OWNER alloc(unsigned long n);"
+               "DESTROY void release(void *OWNER p);"
+               "void f(void) { void *OWNER p = alloc(4); release(p);"
+               " p = alloc(8); release(p); }");
+}
+
+TEST(Instances, LoopLocalDoesNotSurviveIteration) {
+    expectRejected("void f(int n) { int *BORROW p = 0;"
+                   " for (int i = 0; i < n; i++) { int x = i;"
+                   " if (p) { int y = *p; (void)y; } p = &x; } }",
+                   "err_uaf");
+}
+
+TEST(Instances, SameIterationUseIsAccepted) {
+    expectSafe("void f(int n) { for (int i = 0; i < n; i++) {"
+               " int x = i; int *BORROW p = &x; int y = *p; (void)y; } }");
+}
+
+TEST(Instances, CopiedPointerAcrossIterationsIsRejected) {
+    expectRejected("void f(int n) { int *BORROW p = 0; int *BORROW q = 0;"
+                   " for (int i = 0; i < n; i++) { int x = i; q = p;"
+                   " p = &x; if (q) { int y = *q; (void)y; } } }",
+                   "err_uaf");
+}
+
+TEST(Instances, RepeatedAllocationIsAccepted) {
+    GTEST_SKIP() << "repeated allocation instances are not yet distinguished";
+    expectSafe("void *OWNER alloc(unsigned long n);"
+               "DESTROY void release(void *OWNER p);"
+               "void f(int n) { void *OWNER p = 0;"
+               " for (int i = 0; i < n; i++) { release(p); p = alloc(1); }"
+               " release(p); }");
+}
+
+TEST(Instances, RecursiveActivationIsAccepted) {
+    expectSafe("void *OWNER alloc(unsigned long n);"
+               "DESTROY void release(void *OWNER p);"
+               "void f(int n) { void *OWNER p = alloc(1);"
+               " if (n > 0) f(n - 1); release(p); }");
+}
+
+TEST(SizedFree, SizePreconditionIsAssumed) {
+    const Report report = analyzeWithSummary(
+        "#include <stdlib.h>\n"
+        "void free_sized(void *OWNER p, unsigned long size);"
+        "void f(void) { int *OWNER p = malloc(16); free_sized(p, 8); }",
+        "#include <stdlib.h>\n"
+        "void *OWNER malloc(unsigned long n);"
+        "DESTROY void free_sized(void *OWNER p, unsigned long size);",
+        "sizedfree");
+    EXPECT_TRUE(report.verified);
+}
+
+TEST(SizedFree, AlignedVariantReleases) {
+    const Report report = analyzeWithSummary(
+        "#include <stdlib.h>\n"
+        "void free_aligned_sized(void *OWNER p, unsigned long alignment,"
+        " unsigned long size);"
+        "void f(void) { int *OWNER p = aligned_alloc(64, 64);"
+        " free_aligned_sized(p, 64, 8); }",
+        "#include <stdlib.h>\n"
+        "void *OWNER aligned_alloc(unsigned long alignment, unsigned long n);"
+        "DESTROY void free_aligned_sized(void *OWNER p, unsigned long alignment,"
+        " unsigned long size);",
+        "sizedfreealigned");
+    EXPECT_TRUE(report.verified);
+}
+
+TEST(SizedFree, DoubleFreeIsRejected) {
+    const Report report = analyzeWithSummary(
+        "#include <stdlib.h>\n"
+        "void free_sized(void *OWNER p, unsigned long size);"
+        "void f(void) { int *OWNER p = malloc(16);"
+        " free_sized(p, 16); free_sized(p, 16); }",
+        "#include <stdlib.h>\n"
+        "void *OWNER malloc(unsigned long n);"
+        "DESTROY void free_sized(void *OWNER p, unsigned long size);",
+        "sizedfreedouble");
+    EXPECT_TRUE(relationPresent(report, "err_double_free"));
+}
+
+TEST(SizedFree, NestedOwnerIsRejected) {
+    const Report report = analyzeWithSummary(
+        "#include <stdlib.h>\n"
+        "void free_sized(void *OWNER p, unsigned long size);"
+        "struct S { int *OWNER p; };"
+        "void f(struct S *OWNER s) { free_sized(s, 8); }",
+        "#include <stdlib.h>\n"
+        "DESTROY void free_sized(void *OWNER p, unsigned long size);",
+        "sizedfreenested");
+    EXPECT_TRUE(relationPresent(report, "err_nested_owner"));
 }
 
 TEST(ByteCopy, PointerFreeCopyIsAccepted) {

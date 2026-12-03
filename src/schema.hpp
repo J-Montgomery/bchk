@@ -38,6 +38,8 @@
     X(fn_lifetime_bound, 3)                                                    \
     X(fn_global_effect, 3)                                                     \
     X(fn_destroy, 1)                                                           \
+    X(fn_enters, 1)                                                            \
+    X(fn_exits, 1)                                                             \
     X(fn_invoke, 2)                                                            \
     X(fn_invalidate, 2)                                                        \
     X(fn_return_entity, 2)                                                     \
@@ -180,6 +182,8 @@
     X(ended_before, 2)                                                         \
     X(freed_after, 2)                                                          \
     X(freed_before, 2)                                                         \
+    X(freed_by, 3)                                                             \
+    X(freed_by_before, 3)                                                      \
     X(ended_after, 2)                                                          \
     X(pointer_slot, 1)                                                         \
     X(slot_name, 2)                                                            \
@@ -256,6 +260,19 @@
     X(release_arg_load, 1)                                                     \
     X(callback_unsafe, 1)                                                      \
     X(type_has_destroy, 1)                                                     \
+    X(destroy_for, 2)                                                          \
+    X(default_destroy, 1)                                                      \
+    X(destroy_at, 2)                                                           \
+    X(owning_field, 2)                                                         \
+    X(release_deref, 4)                                                        \
+    X(release_cleared, 3)                                                      \
+    X(exit_context, 1)                                                         \
+    X(entry_context, 1)                                                        \
+    X(terminates_at, 1)                                                        \
+    X(exit_edge, 2)                                                            \
+    X(container_origin, 2)                                                     \
+    X(owner_edge, 2)                                                           \
+    X(owner_reaches, 2)                                                        \
     X(contains_fnptr, 1)                                                       \
     X(retain_edge, 3)                                                          \
     X(retain_path, 3)                                                          \
@@ -325,4 +342,11 @@
     X(err_callback_arg, 2)                                                     \
     X(err_callback_effect, 2)                                                  \
     X(err_invalidate_type, 2)                                                  \
+    X(err_destroy_conflict, 2)                                                 \
+    X(err_wrong_destroy, 2)                                                    \
+    X(err_nested_owner, 2)                                                     \
+    X(err_owner_cycle, 2)                                                      \
+    X(err_lost_root, 2)                                                        \
+    X(err_partial_arg, 2)                                                      \
+    X(err_partial_ret, 2)                                                      \
     X(err_unbound_ptr, 2)

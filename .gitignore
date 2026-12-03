@@ -1,4 +1,5 @@
 bin/**
 .vscode/**
 build/*
+build-clang/*
 !input/.gitkeep

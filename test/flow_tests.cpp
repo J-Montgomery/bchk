@@ -109,6 +109,20 @@ TEST(FlowMove, OwnerTransferMarksSourceMoved) {
                    "err_use_after_move");
 }
 
+TEST(FlowMove, SecondHandoffIsReported) {
+    expectRejected("void take(int *OWNER p);"
+                   "void f(void) { int x = 0; int *OWNER p = &x;"
+                   " take(p); take(p); }",
+                   "err_double_handoff");
+}
+
+TEST(FlowMove, UseAfterHandoffIsReported) {
+    expectRejected("void take(int *OWNER p); void use(int *BORROW p);"
+                   "void f(void) { int x = 0; int *OWNER p = &x;"
+                   " take(p); use(p); }",
+                   "err_use_after_move");
+}
+
 TEST(FlowMove, ReassignmentRestoresReadability) {
     expectSafe("void f(void) {"
                "  int x = 0;"

@@ -28,6 +28,8 @@
 #define INVOKE(...) __attribute__((annotate("bc_invoke(" #__VA_ARGS__ ")")))
 #define INVALIDATE(...)                                                        \
     __attribute__((annotate("bc_invalidate(" #__VA_ARGS__ ")")))
+#define ENTERS __attribute__((annotate("bc_enters")))
+#define EXITS __attribute__((annotate("bc_exits")))
 #define TRUST __attribute__((annotate("bc_trust")))
 
 #else
@@ -45,6 +47,8 @@
 #define BYTE_FILL(...)
 #define INVOKE(...)
 #define INVALIDATE(...)
+#define ENTERS
+#define EXITS
 #define TRUST
 #define DESTROY
 #define ASSUME_INIT
