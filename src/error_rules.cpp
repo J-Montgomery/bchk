@@ -873,6 +873,11 @@ void buildErrorRules(Database &db, Interner &interner) {
             db.err_mut_conflict(Point, Name) <= db.move_source(Point, Slot),
             db.deref_base(Slot, Base), db.borrow_place(Base),
             db.slot_name(Base, Name));
+    DL_RULE(db.query, (Point, Name, Slot, Base, Fn),
+            db.err_mut_conflict(Point, Name) <=
+                db.fn_exit(Fn, Point), db.moved_before(Point, Slot),
+            db.deref_base(Slot, Base), db.mut_borrow_place(Base),
+            db.slot_name(Base, Name));
     DL_RULE(db.query, (Point, Name, Place, Value, Base, Origin),
             db.err_uaf(Point, Name) <=
                 db.event_load(Point, Place, Value),

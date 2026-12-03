@@ -302,6 +302,7 @@ class FactExtractorVisitor
     Sym current_fn_sym = -1;
     Sym current_exit = -1;
     const std::unordered_set<const Stmt *> *cfg_stmts = nullptr;
+    std::unordered_set<const Stmt *> cfg_stmt_set;
 
     std::unordered_map<const Stmt *, Points> stmt_points;
     std::unordered_map<const VarDecl *, Points> declarator_pts;
@@ -1556,7 +1557,8 @@ void FactExtractorVisitor::emitCfg(const FunctionDecl *fd, Sym entry,
         return;
     }
 
-    std::unordered_set<const Stmt *> statements;
+    std::unordered_set<const Stmt *> &statements = cfg_stmt_set;
+    statements.clear();
     for (const clang::CFGBlock *block : *cfg) {
         for (const clang::CFGElement &element : *block) {
             if (const auto stmt = element.getAs<clang::CFGStmt>()) {
@@ -1701,6 +1703,7 @@ void FactExtractorVisitor::decodeStmt(const Stmt *stmt, const Points &points) {
             facts.cfg_edge.push_back({previous, points.mid});
         } else if (const auto *ret = clang::dyn_cast<clang::ReturnStmt>(stmt)) {
             if (const clang::Expr *value = ret->getRetValue()) {
+                facts.cfg_edge.push_back({points.start, points.mid});
                 const Sym result = valueOfExpr(value);
                 facts.event_return.push_back(
                     {current_fn_sym, points.mid, result});
@@ -2731,7 +2734,14 @@ void FactExtractorVisitor::orderStmt(const clang::Stmt *stmt) {
             if (points == nullptr) {
                 orderExpr(value);
             } else {
-                const Sym last = orderInitializerTree(value, points->start);
+                Sym anchor = points->start;
+                if (cfg_stmts != nullptr &&
+                    cfg_stmts->find(value) != cfg_stmts->end()) {
+                    if (const Points *value_points = lookupPoints(value)) {
+                        anchor = value_points->start;
+                    }
+                }
+                const Sym last = orderInitializerTree(value, anchor);
                 addEval(last, points->mid);
             }
         }
