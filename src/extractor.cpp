@@ -3080,7 +3080,12 @@ Sym FactExtractorVisitor::decodeExpr(const clang::Expr *expr,
             value = constValue("null");
             break;
         case clang::CK_NoOp:
-            value = valueOfExpr(sub);
+            if (clang::isa<clang::ExplicitCastExpr>(cast) &&
+                cast->getType()->isPointerType()) {
+                value = emitCast(valueOfExpr(sub), cast);
+            } else {
+                value = valueOfExpr(sub);
+            }
             break;
         case clang::CK_LValueToRValue:
             if (cast->getType()->isRecordType() ||

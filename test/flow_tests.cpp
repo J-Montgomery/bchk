@@ -934,3 +934,33 @@ TEST(FlowNoreturn, NoreturnCallIsAccepted) {
     expectSafe("void abort(void) __attribute__((noreturn));"
                "[[noreturn]] void die(void) { abort(); }");
 }
+
+TEST(FlowRoleConversion, CastSharedToOwnerIsRejected) {
+    expectRejected("void take(int *OWNER p);"
+                   "void f(void) {"
+                   "  int x = 0;"
+                   "  int *BORROW b = &x;"
+                   "  take((int *OWNER)b);"
+                   "}",
+                   "err_role_conversion");
+}
+
+TEST(FlowRoleConversion, CastSharedToMutableIsRejected) {
+    expectRejected("void f(void) {"
+                   "  int x = 0;"
+                   "  int *BORROW b = &x;"
+                   "  int *MUT_BORROW m = (int *MUT_BORROW)b;"
+                   "  (void)m;"
+                   "}",
+                   "err_role_conversion");
+}
+
+TEST(FlowRoleConversion, CastOwnerToBorrowIsAccepted) {
+    expectSafe("void f(void) {"
+               "  int x = 0;"
+               "  int *OWNER o = &x;"
+               "  int *BORROW b = (int *BORROW)o;"
+               "  int v = *b;"
+               "  (void)v;"
+               "}");
+}

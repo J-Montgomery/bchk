@@ -1015,6 +1015,34 @@ void buildErrorRules(Database &db, Interner &interner) {
             db.err_unsupported(Point, Place) <=
                 db.compound_escape(Value), db.value_compound(Value, Place),
             db.value_point(Value, Point));
+    DL_RULE(db.query, (Value, Level, Role),
+            db.owner_cast(Value) <= db.role_resolved(Value, Level, Role),
+            df::datalog::where<Level>(is_outer_level),
+            df::datalog::where<Role>(is_owner_role));
+    DL_RULE(db.query, (Value, Level, Role),
+            db.mut_cast(Value) <= db.role_resolved(Value, Level, Role),
+            df::datalog::where<Level>(is_outer_level),
+            df::datalog::where<Role>(is_mutable_role));
+    DL_RULE(db.query, (Point, Kind, Value, Source, Type),
+            db.err_role_conversion(Point, Kind) <=
+                db.value_cast(Value, Source, Kind, Type),
+                db.value_point(Value, Point), db.owner_cast(Value),
+                db.shared_value(Source));
+    DL_RULE(db.query, (Point, Kind, Value, Source, Type),
+            db.err_role_conversion(Point, Kind) <=
+                db.value_cast(Value, Source, Kind, Type),
+                db.value_point(Value, Point), db.owner_cast(Value),
+                db.mutable_value(Source));
+    DL_RULE(db.query, (Point, Kind, Value, Source, Type),
+            db.err_role_conversion(Point, Kind) <=
+                db.value_cast(Value, Source, Kind, Type),
+                db.value_point(Value, Point), db.owner_cast(Value),
+                db.interior_value(Source));
+    DL_RULE(db.query, (Point, Kind, Value, Source, Type),
+            db.err_role_conversion(Point, Kind) <=
+                db.value_cast(Value, Source, Kind, Type),
+                db.value_point(Value, Point), db.mut_cast(Value),
+                db.shared_value(Source));
     DL_RULE(db.query, (Entry, Fn),
             db.err_noreturn(Entry, Fn) <= db.fn_noreturn(Fn),
             db.fn_entry(Fn, Entry), db.reaches_exit(Entry));

@@ -150,6 +150,8 @@
     X(compound_escape, 1)                                                      \
     X(reaches_exit, 1)                                                         \
     X(noreturn_edge, 2)                                                        \
+    X(owner_cast, 1)                                                           \
+    X(mut_cast, 1)                                                             \
     X(demand_shared, 2)                                                        \
     X(demand_mutable, 2)                                                       \
     X(generation, 2)                                                           \
