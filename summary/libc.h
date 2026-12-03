@@ -2,6 +2,8 @@
 #define BCHK_SUMMARY_LIBC_H
 
 #include <stddef.h>
+#include <stdio.h>
+#include <string.h>
 
 #include "borrowck.h"
 
@@ -9,6 +11,13 @@ void *OWNER malloc(size_t size);
 void *OWNER calloc(size_t count, size_t size);
 void *OWNER aligned_alloc(size_t alignment, size_t size);
 DESTROY void free(void *OWNER p);
+
+void *BORROW memcpy(void *MUT_BORROW dest LIFETIME_BOUND(return),
+                    const void *BORROW src, size_t n) BYTE_COPY(dest, src, n);
+void *BORROW memmove(void *MUT_BORROW dest LIFETIME_BOUND(return),
+                     const void *BORROW src, size_t n) BYTE_COPY(dest, src, n);
+void *BORROW memset(void *MUT_BORROW dest LIFETIME_BOUND(return), int value,
+                    size_t n) BYTE_FILL(dest, value, n);
 
 char *OWNER strdup(const char *BORROW s);
 char *OWNER strndup(const char *BORROW s, size_t n);
@@ -28,5 +37,18 @@ char *BORROW strpbrk(const char *BORROW s LIFETIME_BOUND(return),
 
 char *BORROW getenv(const char *BORROW name) GLOBALS(returns(@env));
 char *BORROW strerror(int errnum) GLOBALS(returns(@strerror));
+
+extern FILE *MUT_BORROW stdin;
+extern FILE *MUT_BORROW stdout;
+extern FILE *MUT_BORROW stderr;
+
+FILE *OWNER fopen(const char *BORROW pathname, const char *BORROW mode);
+FILE *OWNER tmpfile(void);
+DESTROY int fclose(FILE *OWNER stream);
+int feof(FILE *BORROW stream);
+int fflush(FILE *MUT_BORROW stream);
+int fgetc(FILE *MUT_BORROW stream);
+int fputc(int c, FILE *MUT_BORROW stream);
+int fputs(const char *BORROW s, FILE *MUT_BORROW stream);
 
 #endif

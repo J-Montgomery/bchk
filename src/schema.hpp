@@ -45,7 +45,10 @@
     X(call_arg, 3)                                                             \
     X(call_arg_place, 3)                                                       \
     X(call_arg_nonaddress, 2)                                                  \
+    X(call_arg_address, 2)                                                     \
     X(call_store_place, 3)                                                     \
+    X(fn_byte_arg, 3)                                                          \
+    X(fn_byte_kind, 2)                                                         \
     X(indirect_call, 2)                                                        \
     X(event_bind, 3)                                                           \
     X(event_store, 3)                                                          \
@@ -86,6 +89,9 @@
     X(decl_form, 2)                                                            \
     X(decl_provenance, 2)                                                      \
     X(decl_fingerprint, 2)                                                     \
+    X(tag_fingerprint, 3)                                                      \
+    X(tag_name, 2)                                                             \
+    X(decl_incomplete_array, 1)                                                \
     X(decl_written_type, 2)                                                    \
     X(decl_adjusted_type, 2)                                                   \
     X(type_kind, 2)                                                            \
@@ -103,6 +109,7 @@
     X(field_offset, 2)                                                         \
     X(field_bitwidth, 2)                                                       \
     X(type_qual, 2)                                                            \
+    X(type_unqual, 2)                                                          \
     X(type_complete, 2)                                                        \
     X(type_size, 2)                                                            \
     X(type_align, 2)                                                           \
@@ -220,6 +227,13 @@
     X(caller_place, 1)                                                         \
     X(caller_value, 1)                                                         \
     X(caller_slot, 2)                                                          \
+    X(has_unqual, 1)                                                           \
+    X(call_arg_has_place, 2)                                                   \
+    X(byte_elem, 3)                                                            \
+    X(byte_elem_unqual, 3)                                                     \
+    X(byte_arg_place, 3)                                                       \
+    X(byte_zero, 2)                                                            \
+    X(byte_zero_dest, 1)                                                       \
     X(store_base, 2)                                                           \
     X(base_known, 2)                                                           \
     X(value_from_param, 2)                                                     \
@@ -282,4 +296,6 @@
     X(err_effect_unknown, 2)                                                   \
     X(err_effect_conflict, 2)                                                  \
     X(err_bound_uncovered, 2)                                                  \
+    X(err_byte_copy, 2)                                                        \
+    X(err_call_type, 2)                                                        \
     X(err_unbound_ptr, 2)

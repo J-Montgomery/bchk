@@ -43,6 +43,13 @@ void buildErrorRules(Database &db, Interner &interner) {
     const Sym integral_to_pointer = interner.intern("IntegralToPointer");
     const Sym void_kind = interner.intern("void");
     const Sym record_kind = interner.intern("record");
+    const Sym dest_role = interner.intern("dest");
+    const Sym src_role = interner.intern("src");
+    const Sym value_role = interner.intern("value");
+    const Sym size_role = interner.intern("size");
+    const Sym byte_copy_kind = interner.intern("copy");
+    const Sym byte_fill_kind = interner.intern("fill");
+    const Sym zero_literal = interner.intern("0");
 
     auto is_outer_level = [level0](Sym level) { return level == level0; };
     auto is_user_provenance = [system](Sym prov) { return prov != system; };
@@ -145,6 +152,23 @@ void buildErrorRules(Database &db, Interner &interner) {
     };
     auto is_not_record_or_void = [record_kind, void_kind](Sym kind) {
         return kind != record_kind && kind != void_kind;
+    };
+    auto is_void_kind = [void_kind](Sym kind) { return kind == void_kind; };
+    auto is_dest_role = [dest_role](Sym role) { return role == dest_role; };
+    auto is_src_role = [src_role](Sym role) { return role == src_role; };
+    auto is_buffer_role = [dest_role, src_role](Sym role) {
+        return role == dest_role || role == src_role;
+    };
+    auto is_byte_copy_kind = [byte_copy_kind](Sym kind) {
+        return kind == byte_copy_kind;
+    };
+    auto is_byte_fill_kind = [byte_fill_kind](Sym kind) {
+        return kind == byte_fill_kind;
+    };
+    auto is_value_role = [value_role](Sym role) { return role == value_role; };
+    auto is_size_role = [size_role](Sym role) { return role == size_role; };
+    auto is_zero_literal = [zero_literal](Sym literal) {
+        return literal == zero_literal;
     };
 
     DL_RULE(db.query, (Entity, Level, Role),
@@ -1591,12 +1615,28 @@ void buildErrorRules(Database &db, Interner &interner) {
             db.err_contract_mismatch(Point, Name) <=
                 db.fn_param(Fn, Index, Place), db.role_conflict(Place, Level),
             db.decl_point(Place, Point), db.decl_name(Place, Name));
+    DL_RULE(db.query, (Point, Name, Call, Fn, Index, Value, ArgType, Param,
+                      ParamType),
+            db.err_call_type(Point, Name) <=
+                db.fn_call(Call, Fn, Point), db.call_arg(Call, Index, Value),
+                db.value_type(Value, ArgType),
+                db.fn_param(Fn, Index, Param), db.knr_promoted(Param, Fn),
+                db.decl_adjusted_type(Param, ParamType),
+                df::datalog::where<ArgType, ParamType>(points_differ),
+                db.decl_name(Fn, Name));
     DL_RULE(db.query, (Entity, First, Second, Point, Name),
             db.err_contract_mismatch(Point, Name) <=
                 db.decl_fingerprint(Entity, First),
             db.decl_fingerprint(Entity, Second),
             df::datalog::where<First, Second>(points_differ),
+            !db.decl_incomplete_array(Entity),
             db.decl_point(Entity, Point), db.decl_name(Entity, Name));
+    DL_RULE(db.query, (Tag, First, Second, Point, OtherPoint, Name),
+            db.err_contract_mismatch(Point, Name) <=
+                db.tag_fingerprint(Tag, First, Point),
+            db.tag_fingerprint(Tag, Second, OtherPoint),
+            df::datalog::where<First, Second>(points_differ),
+            db.tag_name(Tag, Name));
     DL_RULE(db.query, (Point, Name, Fn, Index, Place, Level, Role),
             db.err_main_param(Point, Name) <= db.fn_main(Fn),
             db.fn_param(Fn, Index, Place),
@@ -2032,6 +2072,139 @@ void buildErrorRules(Database &db, Interner &interner) {
                 db.value_cast(Value, Source, Kind, Type),
                 db.value_point(Value, Point), db.mut_cast(Value),
                 db.shared_value(Source));
+    DL_RULE(db.query, (Type, Unqual),
+            db.has_unqual(Type) <= db.type_unqual(Type, Unqual));
+    DL_RULE(db.query, (Call, Index, Elem, Place, Type),
+            db.byte_elem(Call, Index, Elem) <=
+                db.call_arg_place(Call, Index, Place),
+                db.place_type(Place, Type), db.type_pointee(Type, Elem),
+                !db.call_arg_address(Call, Index));
+    DL_RULE(db.query, (Call, Index, Elem, Place, Type),
+            db.byte_elem(Call, Index, Elem) <=
+                db.call_arg_place(Call, Index, Place),
+                db.place_type(Place, Type), db.type_element(Type, Elem),
+                !db.call_arg_address(Call, Index));
+    DL_RULE(db.query, (Call, Index, Elem, Place),
+            db.byte_elem(Call, Index, Elem) <=
+                db.call_arg_address(Call, Index),
+                db.call_arg_place(Call, Index, Place),
+                db.place_type(Place, Elem));
+    DL_RULE(db.query, (Call, Index, Unqual, Elem),
+            db.byte_elem_unqual(Call, Index, Unqual) <=
+                db.byte_elem(Call, Index, Elem),
+                db.type_unqual(Elem, Unqual));
+    DL_RULE(db.query, (Call, Index, Elem),
+            db.byte_elem_unqual(Call, Index, Elem) <=
+                db.byte_elem(Call, Index, Elem), !db.has_unqual(Elem));
+    DL_RULE(db.query, (Call, Role, Place, Fn, Point, Index),
+            db.byte_arg_place(Call, Role, Place) <=
+                db.fn_call(Call, Fn, Point), db.fn_byte_arg(Fn, Role, Index),
+                db.call_arg_place(Call, Index, Place));
+    DL_RULE(db.query, (Call, Place, Fn, Start, Kind, DestRole, DestIndex,
+                      ValueRole, ValueIndex, SizeRole, SizeIndex, Val,
+                      Literal, SizeValue, Elem),
+            db.byte_zero(Call, Place) <=
+                db.fn_call(Call, Fn, Start), db.fn_byte_kind(Fn, Kind),
+                df::datalog::where<Kind>(is_byte_fill_kind),
+                db.fn_byte_arg(Fn, DestRole, DestIndex),
+                df::datalog::where<DestRole>(is_dest_role),
+                db.fn_byte_arg(Fn, ValueRole, ValueIndex),
+                df::datalog::where<ValueRole>(is_value_role),
+                db.fn_byte_arg(Fn, SizeRole, SizeIndex),
+                df::datalog::where<SizeRole>(is_size_role),
+                db.call_arg(Call, ValueIndex, Val),
+                db.value_literal(Val, Literal),
+                df::datalog::where<Literal>(is_zero_literal),
+                db.call_arg(Call, SizeIndex, SizeValue),
+                db.value_sizeof(SizeValue, Elem),
+                db.byte_elem(Call, DestIndex, Elem),
+                db.call_arg_address(Call, DestIndex),
+                db.call_arg_place(Call, DestIndex, Place));
+    DL_RULE(db.query, (Call, Place, Fn, Start, Kind, DestRole, DestIndex,
+                      ValueRole, ValueIndex, SizeRole, SizeIndex, Val,
+                      Literal, SizeValue, Elem, Base),
+            db.byte_zero(Call, Place) <=
+                db.fn_call(Call, Fn, Start), db.fn_byte_kind(Fn, Kind),
+                df::datalog::where<Kind>(is_byte_fill_kind),
+                db.fn_byte_arg(Fn, DestRole, DestIndex),
+                df::datalog::where<DestRole>(is_dest_role),
+                db.fn_byte_arg(Fn, ValueRole, ValueIndex),
+                df::datalog::where<ValueRole>(is_value_role),
+                db.fn_byte_arg(Fn, SizeRole, SizeIndex),
+                df::datalog::where<SizeRole>(is_size_role),
+                db.call_arg(Call, ValueIndex, Val),
+                db.value_literal(Val, Literal),
+                df::datalog::where<Literal>(is_zero_literal),
+                db.call_arg(Call, SizeIndex, SizeValue),
+                db.value_sizeof(SizeValue, Elem),
+                db.byte_elem(Call, DestIndex, Elem),
+                !db.call_arg_address(Call, DestIndex),
+                db.call_arg_place(Call, DestIndex, Base),
+                db.place_deref(Place, Base));
+    DL_RULE(db.query, (Call, Place),
+            db.byte_zero_dest(Call) <= db.byte_zero(Call, Place));
+    DL_RULE(db.query, (Mid, Child, Call, Place),
+            db.strong_at(Mid, Child) <=
+                db.byte_zero(Call, Place), db.value_point(Call, Mid),
+                db.place_within(Child, Place), db.pointer_slot(Child));
+    DL_RULE(db.query, (Mid, Child, Call, Place),
+            db.live_after(Mid, Child) <=
+                db.byte_zero(Call, Place), db.value_point(Call, Mid),
+                db.place_within(Child, Place), db.pointer_slot(Child));
+    DL_RULE(db.query, (Mid, Name, Call, Place, Child, Before, Value),
+            db.err_leak(Mid, Name) <=
+                db.byte_zero(Call, Place), db.value_point(Call, Mid),
+                db.place_within(Child, Place), db.pointer_slot(Child),
+                db.flow_edge(Before, Mid),
+                db.slot_holds(Before, Child, Value),
+                db.alloc_value(Value), db.slot_name(Child, Name));
+    DL_RULE(db.query, (Point, Name, Call, Fn, Kind, DestRole, DestIndex,
+                      SrcRole, SrcIndex, DestElem, SrcElem, Place),
+            db.err_byte_copy(Point, Name) <=
+                db.fn_call(Call, Fn, Point), db.fn_byte_kind(Fn, Kind),
+                df::datalog::where<Kind>(is_byte_copy_kind),
+                db.fn_byte_arg(Fn, DestRole, DestIndex),
+                df::datalog::where<DestRole>(is_dest_role),
+                db.fn_byte_arg(Fn, SrcRole, SrcIndex),
+                df::datalog::where<SrcRole>(is_src_role),
+                db.byte_elem_unqual(Call, DestIndex, DestElem),
+                db.byte_elem_unqual(Call, SrcIndex, SrcElem),
+                df::datalog::where<DestElem, SrcElem>(points_differ),
+                db.byte_arg_place(Call, DestRole, Place),
+                db.slot_name(Place, Name));
+    DL_RULE(db.query, (Point, Name, Call, Fn, DestRole, DestIndex, Elem,
+                      Place),
+            db.err_byte_copy(Point, Name) <=
+                db.fn_call(Call, Fn, Point),
+                db.fn_byte_arg(Fn, DestRole, DestIndex),
+                df::datalog::where<DestRole>(is_dest_role),
+                db.byte_elem(Call, DestIndex, Elem),
+                db.contains_pointer(Elem),
+                !db.byte_zero_dest(Call),
+                db.byte_arg_place(Call, DestRole, Place),
+                db.slot_name(Place, Name));
+    DL_RULE(db.query, (Point, Name, Call, Fn, DestRole, DestIndex, Elem, Kind,
+                      Place),
+            db.err_byte_copy(Point, Name) <=
+                db.fn_call(Call, Fn, Point),
+                db.fn_byte_arg(Fn, DestRole, DestIndex),
+                df::datalog::where<DestRole>(is_dest_role),
+                db.byte_elem(Call, DestIndex, Elem),
+                db.type_kind(Elem, Kind),
+                df::datalog::where<Kind>(is_void_kind),
+                db.byte_arg_place(Call, DestRole, Place),
+                db.slot_name(Place, Name));
+    DL_RULE(db.query, (Call, Index, Place),
+            db.call_arg_has_place(Call, Index) <=
+                db.call_arg_place(Call, Index, Place));
+    DL_RULE(db.query, (Point, Name, Call, Fn, Role, Index, Value),
+            db.err_byte_copy(Point, Name) <=
+                db.fn_call(Call, Fn, Point),
+                db.fn_byte_arg(Fn, Role, Index),
+                df::datalog::where<Role>(is_buffer_role),
+                db.call_arg(Call, Index, Value),
+                !db.call_arg_has_place(Call, Index),
+                db.decl_name(Fn, Name));
     DL_RULE(db.query, (Entry, Fn),
             db.err_noreturn(Entry, Fn) <= db.fn_noreturn(Fn),
             db.fn_entry(Fn, Entry), db.reaches_exit(Entry));

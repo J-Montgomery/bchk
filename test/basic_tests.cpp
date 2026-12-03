@@ -648,6 +648,181 @@ TEST(Allocation, EarlyReturnLeakIsRejected) {
                    "err_leak");
 }
 
+TEST(ByteCopy, PointerFreeCopyIsAccepted) {
+    const Report report = analyzeWithSummary(
+        "#include <string.h>\n"
+        "void f(void) { char a[8]; char b[8];"
+        " memcpy(a, b, sizeof a); memmove(a, b, sizeof a);"
+        " memset(a, 0, sizeof a); }",
+        "void *BORROW memcpy(void *MUT_BORROW dest LIFETIME_BOUND(return),"
+        " const void *BORROW src, unsigned long n)"
+        " BYTE_COPY(dest, src, n);"
+        "void *BORROW memmove(void *MUT_BORROW dest LIFETIME_BOUND(return),"
+        " const void *BORROW src, unsigned long n)"
+        " BYTE_COPY(dest, src, n);"
+        "void *BORROW memset(void *MUT_BORROW dest LIFETIME_BOUND(return),"
+        " int value, unsigned long n) BYTE_FILL(dest, value, n);",
+        "bytefree");
+    EXPECT_TRUE(report.verified);
+}
+
+TEST(ByteCopy, PointerBearingCopyIsRejected) {
+    const Report report = analyzeWithSummary(
+        "#include <string.h>\n"
+        "struct S { int *p; };"
+        "void f(void) { struct S a; struct S b;"
+        " memcpy(&a, &b, sizeof a); }",
+        "struct S { int *p; };"
+        "void *BORROW memcpy(void *MUT_BORROW dest LIFETIME_BOUND(return),"
+        " const void *BORROW src, unsigned long n)"
+        " BYTE_COPY(dest, src, n);",
+        "byteptr");
+    EXPECT_TRUE(relationPresent(report, "err_byte_copy"));
+}
+
+TEST(ByteCopy, MismatchedElementTypeIsRejected) {
+    const Report report = analyzeWithSummary(
+        "#include <string.h>\n"
+        "void f(void) { int a[4]; float b[4];"
+        " memcpy(a, b, sizeof a); }",
+        "void *BORROW memcpy(void *MUT_BORROW dest LIFETIME_BOUND(return),"
+        " const void *BORROW src, unsigned long n)"
+        " BYTE_COPY(dest, src, n);",
+        "bytetype");
+    EXPECT_TRUE(relationPresent(report, "err_byte_copy"));
+}
+
+TEST(ByteCopy, ZeroFillOfPointersDropsTheOwner) {
+    const Report report = analyzeWithSummary(
+        "#include <string.h>\n"
+        "void *OWNER alloc(unsigned long n);"
+        "void f(void) { int *OWNER p = alloc(4);"
+        " memset(&p, 0, sizeof p); }",
+        "void *BORROW memset(void *MUT_BORROW dest LIFETIME_BOUND(return),"
+        " int value, unsigned long n) BYTE_FILL(dest, value, n);",
+        "bytezero");
+    EXPECT_TRUE(relationPresent(report, "err_leak"));
+}
+
+TEST(ByteCopy, NonZeroFillOfPointersIsRejected) {
+    const Report report = analyzeWithSummary(
+        "#include <string.h>\n"
+        "struct S { int *p; };"
+        "void f(void) { struct S s; memset(&s, 1, sizeof s); }",
+        "struct S { int *p; };"
+        "void *BORROW memset(void *MUT_BORROW dest LIFETIME_BOUND(return),"
+        " int value, unsigned long n) BYTE_FILL(dest, value, n);",
+        "bytefill");
+    EXPECT_TRUE(relationPresent(report, "err_byte_copy"));
+}
+
+TEST(ByteCopy, ZeroFillOfPointerFreeIsAccepted) {
+    const Report report = analyzeWithSummary(
+        "#include <string.h>\n"
+        "struct S { int a; };"
+        "void f(void) { struct S s; memset(&s, 0, sizeof s); }",
+        "struct S { int a; };"
+        "void *BORROW memset(void *MUT_BORROW dest LIFETIME_BOUND(return),"
+        " int value, unsigned long n) BYTE_FILL(dest, value, n);",
+        "bytefillfree");
+    EXPECT_TRUE(report.verified);
+}
+
+TEST(Streams, OpenUseCloseIsAccepted) {
+    const Report report = analyzeWithSummary(
+        "#include <stdio.h>\n"
+        "void f(void) { FILE *OWNER file = fopen(\"x\", \"r\");"
+        " fgetc(file); fclose(file); }",
+        "#include <stdio.h>\n"
+        "FILE *OWNER fopen(const char *BORROW p, const char *BORROW m);"
+        "DESTROY int fclose(FILE *OWNER stream);"
+        "int fgetc(FILE *MUT_BORROW stream);",
+        "streamsafe");
+    EXPECT_TRUE(report.verified);
+}
+
+TEST(Streams, UnclosedStreamLeaks) {
+    const Report report = analyzeWithSummary(
+        "#include <stdio.h>\n"
+        "void f(void) { FILE *OWNER file = fopen(\"x\", \"r\");"
+        " (void)file; }",
+        "#include <stdio.h>\n"
+        "FILE *OWNER fopen(const char *BORROW p, const char *BORROW m);",
+        "streamleak");
+    EXPECT_TRUE(relationPresent(report, "err_leak"));
+}
+
+TEST(Streams, UnclosedTempFileLeaks) {
+    const Report report = analyzeWithSummary(
+        "#include <stdio.h>\n"
+        "void f(void) { FILE *OWNER file = tmpfile(); (void)file; }",
+        "#include <stdio.h>\n"
+        "FILE *OWNER tmpfile(void);",
+        "tempfileleak");
+    EXPECT_TRUE(relationPresent(report, "err_leak"));
+}
+
+TEST(Streams, ClosedStreamAliasIsRejected) {
+    const Report report = analyzeWithSummary(
+        "#include <stdio.h>\n"
+        "void f(void) { FILE *OWNER file = fopen(\"x\", \"r\");"
+        " FILE *BORROW alias = file; fclose(file); feof(alias); }",
+        "#include <stdio.h>\n"
+        "FILE *OWNER fopen(const char *BORROW p, const char *BORROW m);"
+        "DESTROY int fclose(FILE *OWNER stream);"
+        "int feof(FILE *BORROW stream);",
+        "streamuaf");
+    EXPECT_TRUE(relationPresent(report, "err_uaf"));
+}
+
+TEST(Streams, StandardStreamIsBorrowed) {
+    const Report report = analyzeWithSummary(
+        "#include <stdio.h>\n"
+        "void f(void) { fgetc(stdin); }",
+        "#include <stdio.h>\n"
+        "int fgetc(FILE *MUT_BORROW stream);"
+        "extern FILE *MUT_BORROW stdin;",
+        "streamstdin");
+    EXPECT_TRUE(report.verified);
+    const Report closed = analyzeWithSummary(
+        "#include <stdio.h>\n"
+        "void f(void) { fclose(stdin); }",
+        "#include <stdio.h>\n"
+        "DESTROY int fclose(FILE *OWNER stream);"
+        "extern FILE *MUT_BORROW stdin;",
+        "streamclosestdin");
+    EXPECT_TRUE(relationPresent(closed, "err_role_conversion"));
+}
+
+TEST(SummaryInput, IncompleteTagIsCompatible) {
+    const Report report = analyzeWithSummary(
+        "struct S { int a; }; void ext(struct S *BORROW p); void f(void) {}",
+        "struct S; void ext(struct S *BORROW p);", "incomplete");
+    EXPECT_TRUE(report.verified);
+}
+
+TEST(SummaryInput, IncompleteArrayIsCompatible) {
+    const Report report = analyzeWithSummary(
+        "int data[4]; void f(void) {}", "extern int data[];", "arrayincomplete");
+    EXPECT_TRUE(report.verified);
+}
+
+TEST(SummaryInput, CompleteArraySizeMismatchIsRejected) {
+    const Report report = analyzeWithSummary(
+        "int data[4]; void f(void) {}", "int data[8];", "arraysize");
+    EXPECT_TRUE(relationPresent(report, "err_contract_mismatch"));
+}
+
+TEST(SummaryInput, MemberEffectBindsAcrossUnits) {
+    const Report report = analyzeWithSummary(
+        "struct C { int x; }; struct C cfg; void ext(int *BORROW p);"
+        "void f(void) { int v = cfg.x; ext(&cfg.x); (void)v; }",
+        "struct C { int x; }; extern struct C cfg;"
+        "GLOBALS(writes(cfg.x)) void ext(int *BORROW p);",
+        "membereffect");
+    EXPECT_TRUE(relationPresent(report, "err_mut_conflict"));
+}
+
 TEST(BannedDecl, ThreadStorageIsRejected) {
     expectCases({
         {"_Thread_local int @;", {"err_banned_decl"}},

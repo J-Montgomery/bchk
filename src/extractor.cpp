@@ -262,6 +262,12 @@ class FactExtractorVisitor
     std::string fingerprintType(clang::QualType qt,
                                 std::unordered_set<const clang::Decl *> &seen,
                                 bool top) const;
+    std::string tagLayout(const clang::TagDecl *td) const;
+    bool hasIncompleteArray(clang::QualType qt) const;
+    bool hasIncompleteArray(clang::QualType qt,
+                            std::unordered_set<const clang::Type *> &seen,
+                            unsigned depth) const;
+    const std::string &abiKey() const;
     void collectRoles(Sym entity, clang::QualType qt, unsigned level);
     void registerTypeAnnotations(clang::TypeSourceInfo *info);
     void registerTypeAnnotations(clang::TypeLoc loc);
@@ -277,6 +283,7 @@ class FactExtractorVisitor
     void parseGlobals(const PendingAnnotation &pending);
     void parseParamClause(const PendingAnnotation &pending,
                           std::string_view head);
+    void parseByteOp(const PendingAnnotation &pending, std::string_view head);
     Sym resolveParamIndex(const PendingAnnotation &pending,
                           std::string_view target);
     Sym resolveTarget(const PendingAnnotation &pending,
@@ -329,6 +336,7 @@ class FactExtractorVisitor
     int tu_id;
     bool summary;
     const std::string summary_layer;
+    mutable std::string abi_key;
 
     std::string current_fn;
     Sym current_fn_sym = -1;
@@ -375,7 +383,6 @@ class FactExtractorVisitor
     std::uint64_t place_seq = 0;
     std::uint64_t point_seq = 0;
     std::uint64_t tag_seq = 0;
-    std::uint64_t field_seq = 0;
     std::uint64_t entity_seq = 0;
 };
 
@@ -445,8 +452,17 @@ bool FactExtractorVisitor::VisitRecordDecl(RecordDecl *rd) {
         if (name.empty()) {
             name = rd->isUnion() ? "<anonymous union>" : "<anonymous struct>";
         }
-        facts.type_decl.push_back(
-            {type, declPoint(rd, "tag"), interner.intern(name)});
+        const Sym point = declPoint(rd, "tag");
+        facts.type_decl.push_back({type, point, interner.intern(name)});
+        if (rd->isCompleteDefinition() && !rd->getNameAsString().empty()) {
+            const Sym tag = interner.intern(
+                std::string(rd->isUnion() ? "tag-name:union:"
+                                          : "tag-name:struct:") +
+                rd->getNameAsString());
+            facts.tag_name.push_back({tag, interner.intern(name)});
+            facts.tag_fingerprint.push_back(
+                {tag, interner.intern(tagLayout(rd)), point});
+        }
     }
     return true;
 }
@@ -456,6 +472,14 @@ bool FactExtractorVisitor::VisitEnumDecl(clang::EnumDecl *ed) {
         return true;
     }
     typeSym(context.getEnumType(ed));
+    if (ed->isCompleteDefinition() && isUserCode(ed) &&
+        !ed->getNameAsString().empty()) {
+        const Sym tag =
+            interner.intern("tag-name:enum:" + ed->getNameAsString());
+        facts.tag_name.push_back({tag, interner.intern(ed->getNameAsString())});
+        facts.tag_fingerprint.push_back(
+            {tag, interner.intern(tagLayout(ed)), declPoint(ed, "tag")});
+    }
     return true;
 }
 
@@ -858,7 +882,19 @@ Sym FactExtractorVisitor::placeForVar(const VarDecl *vd) {
     facts.place_storage.push_back({place, interner.intern(storageName(vd))});
     const Sym point = declPoint(vd, "decl");
     facts.decl_written_type.push_back({place, typeSym(writtenType(vd))});
-    facts.decl_adjusted_type.push_back({place, typeSym(vd->getType())});
+    clang::QualType adjusted_type = vd->getType();
+    if (const auto *param = clang::dyn_cast<clang::ParmVarDecl>(vd);
+        param != nullptr && param->isKNRPromoted()) {
+        if (const auto *owner =
+                clang::dyn_cast<clang::FunctionDecl>(param->getDeclContext())) {
+            if (const auto *proto =
+                    owner->getType()->getAs<clang::FunctionProtoType>()) {
+                adjusted_type =
+                    proto->getParamType(param->getFunctionScopeIndex());
+            }
+        }
+    }
+    facts.decl_adjusted_type.push_back({place, typeSym(adjusted_type)});
     facts.decl_provenance.push_back({place, interner.intern(provenance(vd))});
     declForm(place, vd);
     if (!clang::isa<clang::ParmVarDecl>(vd)) {
@@ -943,9 +979,19 @@ Sym FactExtractorVisitor::fieldSym(const clang::FieldDecl *fd) {
         return found->second;
     }
     const std::string name = fd->getNameAsString();
-    const Sym sym = interner.freshen(
-        "field:" + (name.empty() ? std::string("<anonymous>") : name) + ":" +
-        std::to_string(++field_seq));
+    std::string owner;
+    if (const clang::RecordDecl *parent = fd->getParent()) {
+        const std::string tag = parent->getNameAsString();
+        if (!tag.empty()) {
+            owner =
+                std::string(parent->isUnion() ? "union:" : "struct:") + tag;
+        } else {
+            owner = "anon:" + typeFingerprint(context.getRecordType(parent));
+        }
+    }
+    const Sym sym = interner.intern(
+        "field:" + owner + ":" + (name.empty() ? "<anonymous>" : name) + ":" +
+        std::to_string(fd->getFieldIndex()));
     interner.set_display(sym, name.empty() ? "<anonymous field>" : name);
     field_syms[fd] = sym;
     facts.field_name.push_back({sym, interner.intern(name)});
@@ -1095,6 +1141,10 @@ void FactExtractorVisitor::emitTypeBody(clang::QualType qt, Sym type) {
     if (qt.isRestrictQualified()) {
         facts.type_qual.push_back({type, interner.intern("restrict")});
     }
+    if (qt.hasQualifiers()) {
+        facts.type_unqual.push_back(
+            {type, typeSym(qt.getUnqualifiedType())});
+    }
 
     if (const auto *pointer = qt->getAs<clang::PointerType>()) {
         facts.type_kind.push_back({type, interner.intern("pointer")});
@@ -1206,6 +1256,9 @@ void FactExtractorVisitor::emitTypeEntity(Sym entity, clang::QualType qt,
     collectRoles(entity, qt, 0);
     facts.decl_fingerprint.push_back(
         {entity, interner.intern(typeFingerprint(qt))});
+    if (hasIncompleteArray(qt)) {
+        facts.decl_incomplete_array.push_back({entity});
+    }
 }
 
 namespace {
@@ -1226,7 +1279,115 @@ void appendQualifiers(const clang::QualType &qt, std::string &out) {
 
 std::string FactExtractorVisitor::typeFingerprint(clang::QualType qt) const {
     std::unordered_set<const clang::Decl *> seen;
-    return fingerprintType(qt, seen, true);
+    return abiKey() + fingerprintType(qt, seen, true);
+}
+
+const std::string &FactExtractorVisitor::abiKey() const {
+    if (!abi_key.empty()) {
+        return abi_key;
+    }
+    const clang::TargetInfo &target = context.getTargetInfo();
+    abi_key = target.getTriple().str();
+    abi_key += target.isBigEndian() ? ":be" : ":le";
+    abi_key += ":p" +
+               std::to_string(target.getPointerWidth(clang::LangAS::Default));
+    abi_key += ":c" + std::to_string(target.getCharWidth());
+    abi_key += ":s" + std::to_string(target.getShortWidth());
+    abi_key += ":i" + std::to_string(target.getIntWidth());
+    abi_key += ":l" + std::to_string(target.getLongWidth());
+    abi_key += ":x" + std::to_string(target.getLongLongWidth());
+    abi_key += context.getLangOpts().CharIsSigned ? ":cs" : ":cu";
+    abi_key += "|";
+    return abi_key;
+}
+
+bool FactExtractorVisitor::hasIncompleteArray(clang::QualType qt) const {
+    std::unordered_set<const clang::Type *> seen;
+    return hasIncompleteArray(qt, seen, 0);
+}
+
+bool FactExtractorVisitor::hasIncompleteArray(
+    clang::QualType qt, std::unordered_set<const clang::Type *> &seen,
+    unsigned depth) const {
+    if (qt.isNull() || depth > 64) {
+        return false;
+    }
+    const clang::Type *type = qt.getCanonicalType().getTypePtrOrNull();
+    if (type == nullptr) {
+        return false;
+    }
+    if (clang::isa<clang::IncompleteArrayType>(type)) {
+        return true;
+    }
+    if (type->isPointerType()) {
+        return hasIncompleteArray(type->getPointeeType(), seen, depth + 1);
+    }
+    if (const auto *array = clang::dyn_cast<clang::ArrayType>(type)) {
+        return hasIncompleteArray(array->getElementType(), seen, depth + 1);
+    }
+    if (const auto *record = type->getAs<clang::RecordType>()) {
+        if (!seen.insert(type).second) {
+            return false;
+        }
+        const clang::RecordDecl *definition =
+            record->getDecl()->getDefinition();
+        if (definition != nullptr) {
+            for (const clang::FieldDecl *field : definition->fields()) {
+                if (hasIncompleteArray(field->getType(), seen, depth + 1)) {
+                    return true;
+                }
+            }
+        }
+    }
+    if (const auto *fn = type->getAs<clang::FunctionProtoType>()) {
+        if (hasIncompleteArray(fn->getReturnType(), seen, depth + 1)) {
+            return true;
+        }
+        for (const clang::QualType param : fn->param_types()) {
+            if (hasIncompleteArray(param, seen, depth + 1)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+std::string FactExtractorVisitor::tagLayout(const clang::TagDecl *td) const {
+    std::unordered_set<const clang::Decl *> seen;
+    if (const auto *record = clang::dyn_cast<clang::RecordDecl>(td)) {
+        seen.insert(record->getCanonicalDecl());
+        std::string text = record->isUnion() ? "U{" : "R{";
+        for (const clang::FieldDecl *field : record->fields()) {
+            text += field->getNameAsString() + ":" +
+                    fingerprintType(field->getType(), seen, false);
+            text += "@" + std::to_string(context.getFieldOffset(field));
+            if (field->isBitField()) {
+                text +=
+                    ":" + std::to_string(field->getBitWidthValue(context));
+            }
+            text += ";";
+        }
+        text += "}";
+        const clang::QualType record_type = context.getRecordType(record);
+        text += "s" + std::to_string(context.getTypeSize(record_type));
+        text += "a" + std::to_string(context.getTypeAlign(record_type));
+        return abiKey() + text;
+    }
+    if (const auto *enum_decl = clang::dyn_cast<clang::EnumDecl>(td)) {
+        std::string text = "E{";
+        for (const clang::EnumConstantDecl *constant :
+             enum_decl->enumerators()) {
+            text += constant->getNameAsString() + "=" +
+                    apIntToString(constant->getInitVal()) + ";";
+        }
+        text += "}";
+        if (!enum_decl->getIntegerType().isNull()) {
+            text += ":" +
+                    fingerprintType(enum_decl->getIntegerType(), seen, false);
+        }
+        return abiKey() + text;
+    }
+    return abiKey();
 }
 
 std::string FactExtractorVisitor::fingerprintType(
@@ -1274,6 +1435,10 @@ std::string FactExtractorVisitor::fingerprintType(
     if (const auto *record = type->getAs<clang::RecordType>()) {
         const auto *decl = clang::cast<clang::RecordDecl>(
             record->getDecl()->getCanonicalDecl());
+        if (!decl->getNameAsString().empty()) {
+            return out + (decl->isUnion() ? "U<" : "R<") +
+                   decl->getNameAsString() + ">";
+        }
         if (!seen.insert(decl).second) {
             return out + (decl->isUnion() ? "U@" : "R@") +
                    decl->getNameAsString();
@@ -1304,11 +1469,13 @@ std::string FactExtractorVisitor::fingerprintType(
     }
     if (const auto *enum_type = type->getAs<clang::EnumType>()) {
         const clang::EnumDecl *decl = enum_type->getDecl()->getCanonicalDecl();
-        if (!seen.insert(decl).second) {
-            return out + "E@" + decl->getNameAsString();
+        if (!decl->getNameAsString().empty()) {
+            return out + "E<" + decl->getNameAsString() + ">";
         }
-        std::string text =
-            out + "E<" + decl->getNameAsString() + ">{";
+        if (!seen.insert(decl).second) {
+            return out + "E@";
+        }
+        std::string text = out + "E<>{";
         for (const clang::EnumConstantDecl *constant : decl->enumerators()) {
             text += constant->getNameAsString() + "=" +
                     apIntToString(constant->getInitVal()) + ";";
@@ -2037,7 +2204,7 @@ Sym FactExtractorVisitor::pointerPlace(Sym base, clang::QualType pointee) {
         return found->second;
     }
     const Sym child =
-        interner.freshen("place:deref:" + std::to_string(++place_seq));
+        interner.intern("place:deref:" + std::to_string(base));
     child_places[key] = child;
     facts.place_deref.push_back({child, base});
     if (pointee.isNull()) {
@@ -2064,8 +2231,8 @@ Sym FactExtractorVisitor::fieldPlace(Sym base, const clang::FieldDecl *fd) {
         found != child_places.end()) {
         return found->second;
     }
-    const Sym child =
-        interner.freshen("place:field:" + std::to_string(++place_seq));
+    const Sym child = interner.intern(
+        "place:field:" + std::to_string(base) + ":" + std::to_string(field));
     child_places[key] = child;
     facts.place_field.push_back({child, base, field});
     place_types[child] = fd->getType();
@@ -2106,8 +2273,8 @@ Sym FactExtractorVisitor::indexPlace(Sym base, std::string_view index,
         }
         return found->second;
     }
-    const Sym child =
-        interner.freshen("place:index:" + std::to_string(++place_seq));
+    const Sym child = interner.intern(
+        "place:index:" + std::to_string(base) + ":" + std::string(index));
     child_places[key] = child;
     facts.place_index.push_back(
         {child, base, interner.intern(std::string(index))});
@@ -3266,6 +3433,7 @@ Sym FactExtractorVisitor::decodeExpr(const clang::Expr *expr,
                 address->getOpcode() == clang::UO_AddrOf) {
                 address_of = true;
                 arg_place = placeOfExpr(address->getSubExpr());
+                facts.call_arg_address.push_back({invocation, index});
                 if (arg_place >= 0) {
                     facts.call_store_place.push_back(
                         {invocation, index, arg_place});
@@ -3557,7 +3725,9 @@ void FactExtractorVisitor::collectAnnotations(const clang::Decl *decl,
             } else if (text.starts_with("bc_out(") ||
                        text.starts_with("bc_init(") ||
                        text.starts_with("bc_may_init(") ||
-                       text.starts_with("bc_retain(")) {
+                       text.starts_with("bc_retain(") ||
+                       text.starts_with("bc_byte_copy(") ||
+                       text.starts_with("bc_byte_fill(")) {
                 if (fn == nullptr || !clang::isa<FunctionDecl>(decl)) {
                     if (!system) {
                         fail(point, "contract clause on a non-function " + text);
@@ -3606,6 +3776,11 @@ void FactExtractorVisitor::checkAttributes(const clang::Decl *decl, Sym entity,
     case clang::attr::AllocSize:
     case clang::attr::AllocAlign:
     case clang::attr::NonNull:
+    case clang::attr::NoThrow:
+    case clang::attr::Pure:
+    case clang::attr::Const:
+    case clang::attr::Leaf:
+    case clang::attr::ReturnsNonNull:
         return;
     default:
         break;
@@ -3717,6 +3892,34 @@ void FactExtractorVisitor::parseParamClause(const PendingAnnotation &entry,
         } else {
             facts.fn_retain.push_back({fn, index});
         }
+    }
+}
+
+void FactExtractorVisitor::parseByteOp(const PendingAnnotation &entry,
+                                       std::string_view head) {
+    std::string inner;
+    if (!parseWrapped(entry.text, head, inner)) {
+        fail(entry.point, "malformed byte operation " + entry.text);
+        return;
+    }
+    const std::vector<std::string> roles = splitTopLevel(inner, ',');
+    const bool copy = head == "bc_byte_copy";
+    if (roles.size() != 3u) {
+        fail(entry.point, "malformed byte operation " + entry.text);
+        return;
+    }
+    const char *copy_names[3] = {"dest", "src", "size"};
+    const char *fill_names[3] = {"dest", "value", "size"};
+    const Sym fn = functionSym(entry.fn);
+    facts.fn_byte_kind.push_back(
+        {fn, interner.intern(copy ? "copy" : "fill")});
+    for (std::size_t i = 0; i < roles.size(); ++i) {
+        const char *name = copy ? copy_names[i] : fill_names[i];
+        const Sym index = resolveParamIndex(entry, roles[i]);
+        if (index < 0) {
+            continue;
+        }
+        facts.fn_byte_arg.push_back({fn, interner.intern(name), index});
     }
 }
 
@@ -4029,6 +4232,10 @@ void FactExtractorVisitor::resolvePending() {
             parseParamClause(entry, "bc_may_init");
         } else if (entry.text.starts_with("bc_retain(")) {
             parseParamClause(entry, "bc_retain");
+        } else if (entry.text.starts_with("bc_byte_copy(")) {
+            parseByteOp(entry, "bc_byte_copy");
+        } else if (entry.text.starts_with("bc_byte_fill(")) {
+            parseByteOp(entry, "bc_byte_fill");
         } else {
             fail(entry.point, "unresolved annotation " + entry.text);
         }

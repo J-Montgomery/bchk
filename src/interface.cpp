@@ -255,6 +255,18 @@ static std::string format_err_bound_uncovered(const std::array<Sym, 2> &args,
         in.lookup(args[1]));
 }
 
+static std::string format_err_byte_copy(const std::array<Sym, 2> &args,
+                                        const Interner &in) {
+    return std::format("unsupported byte copy: {}", in.lookup(args[1]));
+}
+
+static std::string format_err_call_type(const std::array<Sym, 2> &args,
+                                        const Interner &in) {
+    return std::format(
+        "argument type does not match the old-style parameter: {}",
+        in.lookup(args[1]));
+}
+
 static std::string format_err_unbound_ptr(const std::array<Sym, 2> &args,
                                           const Interner &in) {
     return std::format("unbound ptr: {}", in.lookup(args[1]));
