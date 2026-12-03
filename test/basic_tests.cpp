@@ -339,6 +339,54 @@ TEST(CallBounds, ResultEscapeIsRejected) {
                    "err_uaf");
 }
 
+TEST(GlobalEffects, ReadConflictsWithMutableBorrow) {
+    expectRejected("int counter;"
+                   "GLOBALS(reads(counter)) int peek(void);"
+                   "void f(void) { int *MUT_BORROW p = &counter;"
+                   " *p = 1; int v = peek(); *p = 2; (void)v; }",
+                   "err_mut_conflict");
+}
+
+TEST(GlobalEffects, WriteConflictsWithLiveSharedBorrow) {
+    expectRejected("int counter;"
+                   "GLOBALS(writes(counter)) void bump(void);"
+                   "void f(void) { const int *BORROW r = &counter;"
+                   " bump(); int v = *r; (void)v; }",
+                   "err_mut_conflict");
+    expectSafe("int counter;"
+               "GLOBALS(writes(counter)) void bump(void);"
+               "void g(void) { const int *BORROW r = &counter;"
+               " int v = *r; bump(); (void)v; }");
+}
+
+TEST(GlobalEffects, DisjointMembersDoNotConflict) {
+    expectSafe("struct S { int a; int b; } g;"
+               "GLOBALS(writes(g.a)) void set_a(void);"
+               "void f(void) { int *MUT_BORROW pb = &g.b;"
+               " set_a(); *pb = 2; }");
+    expectRejected("struct S { int a; int b; } g;"
+                   "GLOBALS(writes(g.a)) void set_a(void);"
+                   "void f(void) { int *MUT_BORROW pa = &g.a;"
+                   " set_a(); *pa = 2; }",
+                   "err_mut_conflict");
+}
+
+TEST(GlobalEffects, DroppedGlobalInvalidatesReturnedLoan) {
+    expectRejected("int *OWNER g_buf;"
+                   "GLOBALS(returns(g_buf)) int *BORROW cur(void);"
+                   "GLOBALS(drops(g_buf)) void reset(void);"
+                   "void f(void) { int *BORROW b = cur(); reset();"
+                   " int v = *b; (void)v; }",
+                   "err_mut_conflict");
+}
+
+TEST(GlobalEffects, EffectConflictsWithAliasedArgument) {
+    expectRejected("int counter;"
+                   "GLOBALS(writes(counter)) void add(int *BORROW p);"
+                   "void f(void) { add(&counter); }",
+                   "err_mut_conflict");
+}
+
 TEST(BannedDecl, ThreadStorageIsRejected) {
     expectCases({
         {"_Thread_local int @;", {"err_banned_decl"}},

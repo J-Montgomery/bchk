@@ -30,6 +30,10 @@ void buildErrorRules(Database &db, Interner &interner) {
     const Sym uninitialized_value = interner.intern("uninitialized");
     const Sym null_label = interner.intern("null");
     const Sym return_target = interner.intern("return");
+    const Sym reads_kind = interner.intern("reads");
+    const Sym writes_kind = interner.intern("writes");
+    const Sym drops_kind = interner.intern("drops");
+    const Sym returns_kind = interner.intern("returns");
     const Sym unsequenced_kind = interner.intern("unsequenced");
     const Sym indeterminate_kind = interner.intern("indeterminate");
     const Sym array_kind = interner.intern("array");
@@ -69,6 +73,13 @@ void buildErrorRules(Database &db, Interner &interner) {
     };
     auto is_return_target = [return_target](Sym target) {
         return target == return_target;
+    };
+    auto is_reads_kind = [reads_kind](Sym kind) { return kind == reads_kind; };
+    auto is_write_or_drop_kind = [writes_kind, drops_kind](Sym kind) {
+        return kind == writes_kind || kind == drops_kind;
+    };
+    auto is_returns_kind = [returns_kind](Sym kind) {
+        return kind == returns_kind;
     };
     auto is_owner_role = [owner_role](Sym role) { return role == owner_role; };
     auto is_not_owner_role = [owner_role](Sym role) {
@@ -842,6 +853,33 @@ void buildErrorRules(Database &db, Interner &interner) {
             db.value_origin_of(SourceValue, Origin),
             db.value_call(Result, Call),
             df::datalog::where<Target>(is_return_target));
+    DL_RULE(db.query, (Call, Fn, Start, Mid, Kind, Place),
+            db.call_effect(Mid, Kind, Place) <=
+                db.fn_call(Call, Fn, Start), db.value_point(Call, Mid),
+            db.fn_global_effect(Fn, Kind, Place));
+    DL_RULE(db.query, (Call, Mid, Kind, Place, Result),
+            db.value_origin_of(Result, Place) <=
+                db.call_effect(Mid, Kind, Place),
+            df::datalog::where<Kind>(is_returns_kind),
+            db.value_call(Result, Call), db.value_point(Call, Mid));
+    DL_RULE(db.query, (Call, Fn, Start, Mid, Index, Value, Param, Level, Role,
+                      Origin),
+            db.call_shared(Mid, Origin) <=
+                db.fn_call(Call, Fn, Start), db.value_point(Call, Mid),
+            db.call_arg(Call, Index, Value), db.fn_param(Fn, Index, Param),
+            db.role_resolved(Param, Level, Role),
+            df::datalog::where<Level>(is_outer_level),
+            df::datalog::where<Role>(is_shared_role),
+            db.value_origin_of(Value, Origin));
+    DL_RULE(db.query, (Call, Fn, Start, Mid, Index, Value, Param, Level, Role,
+                      Origin),
+            db.call_mutable(Mid, Origin) <=
+                db.fn_call(Call, Fn, Start), db.value_point(Call, Mid),
+            db.call_arg(Call, Index, Value), db.fn_param(Fn, Index, Param),
+            db.role_resolved(Param, Level, Role),
+            df::datalog::where<Level>(is_outer_level),
+            df::datalog::where<Role>(is_mutable_role),
+            db.value_origin_of(Value, Origin));
     DL_RULE(db.query, (Point, Slot, Origin),
             db.shared_loan(Point, Origin) <= db.slot_alias(Point, Slot, Origin),
             db.borrow_place(Slot));
@@ -974,6 +1012,73 @@ void buildErrorRules(Database &db, Interner &interner) {
             db.slot_alias(Before, Slot, Origin),
             db.mutable_loan(Before, Origin), db.demand_mutable(Point, Origin),
             db.slot_name(Slot, Name));
+
+    DL_RULE(db.query, (Mid, Kind, EffectPlace, Origin, Name),
+            db.err_mut_conflict(Mid, Name) <=
+                db.call_effect(Mid, Kind, EffectPlace),
+            df::datalog::where<Kind>(is_reads_kind),
+            db.mutable_loan(Mid, Origin),
+            db.place_overlap(EffectPlace, Origin),
+            db.demand_mutable(Mid, Origin),
+            db.slot_name(EffectPlace, Name));
+    DL_RULE(db.query, (Mid, Kind, EffectPlace, Origin, Name),
+            db.err_mut_conflict(Mid, Name) <=
+                db.call_effect(Mid, Kind, EffectPlace),
+            df::datalog::where<Kind>(is_reads_kind),
+            db.slot_alias(Mid, EffectPlace, Origin),
+            db.mutable_loan(Mid, Origin), db.demand_mutable(Mid, Origin),
+            db.slot_name(EffectPlace, Name));
+    DL_RULE(db.query, (Mid, Kind, EffectPlace, Origin, Name),
+            db.err_mut_conflict(Mid, Name) <=
+                db.call_effect(Mid, Kind, EffectPlace),
+            df::datalog::where<Kind>(is_reads_kind),
+            db.call_mutable(Mid, Origin),
+            db.place_overlap(EffectPlace, Origin),
+            db.slot_name(EffectPlace, Name));
+    DL_RULE(db.query, (Mid, Kind, EffectPlace, Origin, Name),
+            db.err_mut_conflict(Mid, Name) <=
+                db.call_effect(Mid, Kind, EffectPlace),
+            df::datalog::where<Kind>(is_write_or_drop_kind),
+            db.shared_loan(Mid, Origin),
+            db.place_overlap(EffectPlace, Origin),
+            db.demand_shared(Mid, Origin),
+            db.slot_name(EffectPlace, Name));
+    DL_RULE(db.query, (Mid, Kind, EffectPlace, Origin, Name),
+            db.err_mut_conflict(Mid, Name) <=
+                db.call_effect(Mid, Kind, EffectPlace),
+            df::datalog::where<Kind>(is_write_or_drop_kind),
+            db.mutable_loan(Mid, Origin),
+            db.place_overlap(EffectPlace, Origin),
+            db.demand_mutable(Mid, Origin),
+            db.slot_name(EffectPlace, Name));
+    DL_RULE(db.query, (Mid, Kind, EffectPlace, Origin, Name),
+            db.err_mut_conflict(Mid, Name) <=
+                db.call_effect(Mid, Kind, EffectPlace),
+            df::datalog::where<Kind>(is_write_or_drop_kind),
+            db.slot_alias(Mid, EffectPlace, Origin),
+            db.shared_loan(Mid, Origin), db.demand_shared(Mid, Origin),
+            db.slot_name(EffectPlace, Name));
+    DL_RULE(db.query, (Mid, Kind, EffectPlace, Origin, Name),
+            db.err_mut_conflict(Mid, Name) <=
+                db.call_effect(Mid, Kind, EffectPlace),
+            df::datalog::where<Kind>(is_write_or_drop_kind),
+            db.slot_alias(Mid, EffectPlace, Origin),
+            db.mutable_loan(Mid, Origin), db.demand_mutable(Mid, Origin),
+            db.slot_name(EffectPlace, Name));
+    DL_RULE(db.query, (Mid, Kind, EffectPlace, Origin, Name),
+            db.err_mut_conflict(Mid, Name) <=
+                db.call_effect(Mid, Kind, EffectPlace),
+            df::datalog::where<Kind>(is_write_or_drop_kind),
+            db.call_shared(Mid, Origin),
+            db.place_overlap(EffectPlace, Origin),
+            db.slot_name(EffectPlace, Name));
+    DL_RULE(db.query, (Mid, Kind, EffectPlace, Origin, Name),
+            db.err_mut_conflict(Mid, Name) <=
+                db.call_effect(Mid, Kind, EffectPlace),
+            df::datalog::where<Kind>(is_write_or_drop_kind),
+            db.call_mutable(Mid, Origin),
+            db.place_overlap(EffectPlace, Origin),
+            db.slot_name(EffectPlace, Name));
 
     DL_RULE(db.query, (Point, Slot, Value, Origin, Name),
             db.err_uaf(Point, Name) <= db.event_load(Point, Slot, Value),
