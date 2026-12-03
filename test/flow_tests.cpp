@@ -638,3 +638,67 @@ TEST(FlowLoanLiveness, OwnerMoveAfterLastBorrowUseIsAccepted) {
                "  (void)q;"
                "}");
 }
+
+TEST(FlowPlace, UnionViewsOverlapForMutation) {
+    expectRejected("union U { int a; int b; };"
+                   "void f(void) {"
+                   "  union U u;"
+                   "  int *BORROW p = &u.a;"
+                   "  u.b = 1;"
+                   "  int v = *p;"
+                   "  (void)v;"
+                   "}",
+                   "err_mutated_borrow");
+}
+
+TEST(FlowPlace, PointerFreeUnionIsAccepted) {
+    expectSafe("union U { int a; int b; };"
+               "void f(void) {"
+               "  union U u;"
+               "  u.a = 1;"
+               "  int v = u.b;"
+               "  (void)v;"
+               "}");
+}
+
+TEST(FlowPlace, FlexibleArrayOfPointersIsRejected) {
+    expectRejected("struct S { int n; int *BORROW p[]; };"
+                   "void f(void) { struct S s; (void)s; }",
+                   "err_banned_decl");
+}
+
+TEST(FlowPlace, ZeroLengthArrayOfPointersIsRejected) {
+    expectRejected("struct S { int n; int *BORROW p[0]; };"
+                   "void f(void) { struct S s; (void)s; }",
+                   "err_banned_decl");
+}
+
+TEST(FlowPlace, DynamicOwnerStoreIsRejected) {
+    expectRejected("void f(int i) {"
+                   "  int x = 0;"
+                   "  int *OWNER a[4];"
+                   "  int *OWNER q = &x;"
+                   "  a[i] = q;"
+                   "  (void)a;"
+                   "}",
+                   "err_inexact_slot");
+}
+
+TEST(FlowPlace, DynamicMutableBorrowStoreIsRejected) {
+    expectRejected("void f(int i) {"
+                   "  int x = 0;"
+                   "  int *MUT_BORROW a[4];"
+                   "  a[i] = &x;"
+                   "  (void)a;"
+                   "}",
+                   "err_inexact_slot");
+}
+
+TEST(FlowPlace, ConstantOwnerIndexStoreIsAccepted) {
+    expectSafe("void f(void) {"
+               "  int x = 0;"
+               "  int *OWNER a[4];"
+               "  a[1] = &x;"
+               "  (void)a;"
+               "}");
+}

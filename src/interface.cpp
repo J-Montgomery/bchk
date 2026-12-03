@@ -104,6 +104,12 @@ static std::string format_err_static_borrow_esc(const std::array<Sym, 2> &args,
     return std::format("Static borrow esc: {}", in.lookup(args[1]));
 }
 
+static std::string format_err_inexact_slot(const std::array<Sym, 2> &args,
+                                           const Interner &in) {
+    return std::format("inexact slot for exclusive transfer: {}",
+                       in.lookup(args[1]));
+}
+
 static std::string format_err_owner_write(const std::array<Sym, 2> &args,
                                           const Interner &in) {
     return std::format("write through owner without mutable borrow: {}",

@@ -30,6 +30,9 @@ void buildErrorRules(Database &db, Interner &interner) {
     const Sym uninitialized_value = interner.intern("uninitialized");
     const Sym unsequenced_kind = interner.intern("unsequenced");
     const Sym indeterminate_kind = interner.intern("indeterminate");
+    const Sym array_kind = interner.intern("array");
+    const Sym incomplete_kind = interner.intern("incomplete");
+    const Sym zero_size = interner.intern("0");
 
     auto is_outer_level = [level0](Sym level) { return level == level0; };
     auto is_user_provenance = [system](Sym prov) { return prov != system; };
@@ -83,6 +86,12 @@ void buildErrorRules(Database &db, Interner &interner) {
     auto is_indeterminate = [indeterminate_kind](Sym kind) {
         return kind == indeterminate_kind;
     };
+    auto is_union_kind = [union_kind](Sym kind) { return kind == union_kind; };
+    auto is_array_kind = [array_kind](Sym kind) { return kind == array_kind; };
+    auto is_incomplete_kind = [incomplete_kind](Sym kind) {
+        return kind == incomplete_kind;
+    };
+    auto is_zero_size = [zero_size](Sym size) { return size == zero_size; };
 
     DL_RULE(db.query, (Entity, Level, Role),
             db.role_declared(Entity, Level) <=
@@ -184,6 +193,26 @@ void buildErrorRules(Database &db, Interner &interner) {
             db.user_decl(Place), db.decl_point(Place, Point),
             db.decl_name(Place, Name),
             df::datalog::where<Kind>(is_thread_storage));
+    DL_RULE(db.query, (Type, Point, Name, Field, FieldType, Kind, Size,
+                      ArrayKind),
+            db.err_banned_decl(Point, Name) <=
+                db.type_decl(Type, Point, Name),
+            db.type_field(Type, Field, FieldType),
+            db.type_kind(FieldType, Kind),
+            df::datalog::where<Kind>(is_array_kind),
+            db.type_array_size(FieldType, Size, ArrayKind),
+            df::datalog::where<ArrayKind>(is_incomplete_kind),
+            db.contains_pointer(FieldType));
+    DL_RULE(db.query, (Type, Point, Name, Field, FieldType, Kind, Size,
+                      ArrayKind),
+            db.err_banned_decl(Point, Name) <=
+                db.type_decl(Type, Point, Name),
+            db.type_field(Type, Field, FieldType),
+            db.type_kind(FieldType, Kind),
+            df::datalog::where<Kind>(is_array_kind),
+            db.type_array_size(FieldType, Size, ArrayKind),
+            df::datalog::where<Size>(is_zero_size),
+            db.contains_pointer(FieldType));
 
     DL_RULE(db.query, (Fn, Index, Place, Level, Type),
             db.needs_contract(Fn) <= db.fn_param(Fn, Index, Place),
@@ -225,6 +254,13 @@ void buildErrorRules(Database &db, Interner &interner) {
     DL_RULE(db.query, (Child, Base, Index),
             db.known_place(Child) <= db.place_index(Child, Base, Index),
             db.known_place(Base));
+    DL_RULE(db.query, (Child, Base),
+            db.known_place(Child) <= db.place_deref(Child, Base),
+            db.known_place(Base));
+    DL_RULE(db.query, (Place, Type, Kind),
+            db.union_place(Place) <= db.place_type(Place, Type),
+            db.type_kind(Type, Kind),
+            df::datalog::where<Kind>(is_union_kind));
 
     DL_RULE(db.query, (Child, Parent, Field),
             db.place_contains(Child, Parent) <=
@@ -264,6 +300,32 @@ void buildErrorRules(Database &db, Interner &interner) {
     DL_RULE(db.query, (First, Second),
             db.place_overlap(First, Second) <=
                 db.place_contains(Second, First));
+    DL_RULE(db.query, (Child, Base, Point, Origin),
+            db.place_overlap(Child, Origin) <= db.place_deref(Child, Base),
+            db.slot_alias(Point, Base, Origin));
+    DL_RULE(db.query, (Child, Base, Point, Origin),
+            db.place_overlap(Origin, Child) <= db.place_deref(Child, Base),
+            db.slot_alias(Point, Base, Origin));
+    DL_RULE(db.query, (First, Second, Child),
+            db.place_overlap(First, Second) <=
+                db.place_contains(First, Child),
+            db.place_overlap(Child, Second));
+    DL_RULE(db.query, (First, Second, Child),
+            db.place_overlap(First, Second) <=
+                db.place_contains(Second, Child),
+            db.place_overlap(First, Child));
+    DL_RULE(db.query, (First, Second, Base, FirstField, SecondField),
+            db.place_overlap(First, Second) <=
+                db.place_field(First, Base, FirstField),
+            db.place_field(Second, Base, SecondField),
+            db.union_place(Base),
+            df::datalog::where<FirstField, SecondField>(roles_differ));
+    DL_RULE(db.query, (First, Second, Base, FirstField, SecondField),
+            db.place_overlap(Second, First) <=
+                db.place_field(First, Base, FirstField),
+            db.place_field(Second, Base, SecondField),
+            db.union_place(Base),
+            df::datalog::where<FirstField, SecondField>(roles_differ));
 
     DL_RULE(db.query, (Value, Parent, Index),
             db.operand_within(Value, Parent) <=
@@ -627,16 +689,16 @@ void buildErrorRules(Database &db, Interner &interner) {
             db.borrow_place(Slot), db.value_origin_of(Value, Origin),
             db.mutable_loan(Point, Origin), db.demand_mutable(Point, Origin),
             db.slot_name(Slot, Name));
-    DL_RULE(db.query, (Point, Origin, Value, Name),
+    DL_RULE(db.query, (Point, Slot, Value, Origin, Name),
             db.err_mutated_borrow(Point, Name) <=
-                db.event_store(Point, Origin, Value),
-            db.shared_loan(Point, Origin), db.demand_shared(Point, Origin),
-            db.slot_name(Origin, Name));
-    DL_RULE(db.query, (Point, Origin, Value, Name),
+                db.event_store(Point, Slot, Value),
+            db.shared_loan(Point, Origin), db.place_overlap(Slot, Origin),
+            db.demand_shared(Point, Origin), db.slot_name(Slot, Name));
+    DL_RULE(db.query, (Point, Slot, Value, Origin, Name),
             db.err_mut_conflict(Point, Name) <=
-                db.event_store(Point, Origin, Value),
-            db.mutable_loan(Point, Origin), db.demand_mutable(Point, Origin),
-            db.slot_name(Origin, Name));
+                db.event_store(Point, Slot, Value),
+            db.mutable_loan(Point, Origin), db.place_overlap(Slot, Origin),
+            db.demand_mutable(Point, Origin), db.slot_name(Slot, Name));
     DL_RULE(db.query, (Point, Slot, Before, Origin, Name),
             db.err_borrow_moved(Point, Name) <= db.move_source(Point, Slot),
             db.owner_place(Slot), db.flow_edge(Before, Point),
@@ -711,6 +773,30 @@ void buildErrorRules(Database &db, Interner &interner) {
                 db.event_store(Point, Place, Value),
             db.deref_base(Place, Base), db.slot_alias(Point, Base, Origin),
             db.ended_before(Point, Origin), db.slot_name(Base, Name));
+
+    DL_RULE(db.query, (Point, Name, Place, Value),
+            db.err_inexact_slot(Point, Name) <=
+                db.event_store(Point, Place, Value),
+            db.place_weak(Place), db.owner_place(Place),
+            db.slot_name(Place, Name));
+    DL_RULE(db.query, (Point, Name, Place, Value),
+            db.err_inexact_slot(Point, Name) <=
+                db.event_bind(Point, Place, Value),
+            db.place_weak(Place), db.owner_place(Place),
+            db.slot_name(Place, Name));
+    DL_RULE(db.query, (Point, Name, Place, Value),
+            db.err_inexact_slot(Point, Name) <=
+                db.event_store(Point, Place, Value),
+            db.place_weak(Place), db.mut_borrow_place(Place),
+            db.slot_name(Place, Name));
+    DL_RULE(db.query, (Point, Name, Place, Value),
+            db.err_inexact_slot(Point, Name) <=
+                db.event_bind(Point, Place, Value),
+            db.place_weak(Place), db.mut_borrow_place(Place),
+            db.slot_name(Place, Name));
+    DL_RULE(db.query, (Point, Name, Slot),
+            db.err_inexact_slot(Point, Name) <= db.move_source(Point, Slot),
+            db.place_weak(Slot), db.slot_name(Slot, Name));
 
     DL_RULE(db.query, (Parent, Name, First, Second, FirstIndex, SecondIndex,
                       Kind, WritePoint, Place, AccessPoint, Other),
@@ -801,6 +887,9 @@ void buildErrorRules(Database &db, Interner &interner) {
     DL_RULE(db.query, (Point, Reason),
             db.err_unverified(Point, Reason) <=
                 db.err_owner_write(Point, Reason));
+    DL_RULE(db.query, (Point, Reason),
+            db.err_unverified(Point, Reason) <=
+                db.err_inexact_slot(Point, Reason));
 }
 
 }
