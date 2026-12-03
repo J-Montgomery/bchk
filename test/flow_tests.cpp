@@ -964,3 +964,17 @@ TEST(FlowRoleConversion, CastOwnerToBorrowIsAccepted) {
                "  (void)v;"
                "}");
 }
+
+TEST(FlowReturn, PointerFunctionFallingOffIsRejected) {
+    expectRejected("int g; int *BORROW mk(int c) { if (c) return &g; }",
+                   "err_fallthrough");
+}
+
+TEST(FlowReturn, CompletePointerReturnIsAccepted) {
+    expectSafe("int g;"
+               "int *BORROW mk(int c) { return c ? &g : &g; }");
+}
+
+TEST(FlowReturn, VoidFunctionFallingOffIsAccepted) {
+    expectSafe("void f(int c) { if (c) return; }");
+}

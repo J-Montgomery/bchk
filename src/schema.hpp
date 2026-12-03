@@ -150,6 +150,8 @@
     X(compound_escape, 1)                                                      \
     X(reaches_exit, 1)                                                         \
     X(noreturn_edge, 2)                                                        \
+    X(fall_through, 1)                                                         \
+    X(return_point, 1)                                                         \
     X(owner_cast, 1)                                                           \
     X(mut_cast, 1)                                                             \
     X(demand_shared, 2)                                                        \
@@ -177,6 +179,7 @@
     X(err_cast, 2)                                                             \
     X(err_unsupported, 2)                                                      \
     X(err_noreturn, 2)                                                         \
+    X(err_fallthrough, 2)                                                      \
     X(err_unbodied_fn, 2)                                                      \
     X(err_banned_decl, 2)                                                      \
     X(err_ptr_missing_role, 2)                                                 \
