@@ -269,6 +269,27 @@ TEST(Assumptions, AssumeInitIsRecorded) {
     EXPECT_EQ(report.assumptions[0], "assumed initialization: p");
 }
 
+TEST(SummaryInput, IncludedSystemHeadersProduceNoProgramFacts) {
+    const Report report = analyzeWithSummary(
+        "void f(void) {}",
+        "#include <stdio.h>\nint puts(const char *BORROW s);", "filter");
+    EXPECT_TRUE(relationPresent(report, "err_summary_unbound"));
+}
+
+TEST(OutputSlots, InitMustHoldOnEveryReturn) {
+    expectRejected("void make(int *OWNER *MUT_BORROW out) OUT(out) INIT(out)"
+                   " { }",
+                   "err_init_missing");
+    expectRejected("void make(int *OWNER *MUT_BORROW out) OUT(out) INIT(out)"
+                   " { if (out) return; *out = 0; }",
+                   "err_init_missing");
+}
+
+TEST(OutputSlots, InitializedOutIsAccepted) {
+    expectSafe("void make(int *OWNER *MUT_BORROW out) OUT(out) INIT(out)"
+               " { *out = 0; }");
+}
+
 TEST(OutputSlots, EmptySlotIsAccepted) {
     expectSafe("void make(int *OWNER *MUT_BORROW out) OUT(out);"
                "void f(void) { int *OWNER p = 0; make(&p); }");

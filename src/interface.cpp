@@ -209,6 +209,13 @@ static std::string format_err_out_slot(const std::array<Sym, 2> &args,
                        in.lookup(args[1]));
 }
 
+static std::string format_err_init_missing(const std::array<Sym, 2> &args,
+                                           const Interner &in) {
+    return std::format(
+        "output slot is not initialized on every normal return: {}",
+        in.lookup(args[1]));
+}
+
 static std::string format_err_effect_uncovered(const std::array<Sym, 2> &args,
                                                const Interner &in) {
     return std::format(

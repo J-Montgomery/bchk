@@ -259,6 +259,7 @@
     X(err_summary_unbound, 2)                                                  \
     X(err_out_occupied, 2)                                                     \
     X(err_out_slot, 2)                                                         \
+    X(err_init_missing, 2)                                                     \
     X(err_effect_uncovered, 2)                                                 \
     X(err_effect_unknown, 2)                                                   \
     X(err_bound_uncovered, 2)                                                  \

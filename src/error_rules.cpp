@@ -519,6 +519,10 @@ void buildErrorRules(Database &db, Interner &interner) {
             db.strong_at(Mid, Place) <=
                 db.fn_call(Call, Fn, Start), db.value_point(Call, Mid),
             db.fn_init(Fn, Index), db.call_store_place(Call, Index, Place));
+    DL_RULE(db.query, (Fn, Entry, Index, Place, Deref),
+            db.uninit_after(Entry, Deref) <= db.fn_entry(Fn, Entry),
+            db.fn_init(Fn, Index), db.fn_param(Fn, Index, Place),
+            db.place_deref(Deref, Place));
 
     DL_RULE(db.query, (Point, Place),
             db.live_after(Point, Place) <= db.live_before(Point, Place),
@@ -1541,6 +1545,17 @@ void buildErrorRules(Database &db, Interner &interner) {
             db.has_declared_bound(Fn),
             !db.bound_covered(Fn, Source, Target),
             db.decl_point(Fn, Point), db.decl_name(Fn, Name));
+
+    DL_RULE(db.query, (Fn, Index, Place, Deref, Point, Name),
+            db.err_init_missing(Point, Name) <=
+                db.fn_init(Fn, Index), db.fn_param(Fn, Index, Place),
+            db.place_deref(Deref, Place), db.fn_exit(Fn, Point),
+            db.uninit_before(Point, Deref), db.slot_name(Place, Name));
+    DL_RULE(db.query, (Fn, Index, Place, Deref, Point, Name),
+            db.err_init_missing(Point, Name) <=
+                db.fn_init(Fn, Index), db.fn_param(Fn, Index, Place),
+            db.place_deref(Deref, Place), db.fn_exit(Fn, Point),
+            db.moved_before(Point, Deref), db.slot_name(Place, Name));
 
     DL_RULE(db.query, (Call, Fn, Start, Mid, Index, Place, Value, Name),
             db.err_out_occupied(Mid, Name) <=

@@ -376,6 +376,10 @@ class FactExtractorVisitor
 };
 
 bool FactExtractorVisitor::VisitFunctionDecl(FunctionDecl *fd) {
+    if (summary &&
+        !context.getSourceManager().isInMainFile(fd->getLocation())) {
+        return true;
+    }
     if (fd->isImplicit()) {
         handleFunction(fd);
         return true;
@@ -397,6 +401,10 @@ bool FactExtractorVisitor::VisitFunctionDecl(FunctionDecl *fd) {
 }
 
 bool FactExtractorVisitor::VisitVarDecl(VarDecl *vd) {
+    if (summary &&
+        !context.getSourceManager().isInMainFile(vd->getLocation())) {
+        return true;
+    }
     if (vd->isImplicit()) {
         return true;
     }
@@ -1602,6 +1610,10 @@ void FactExtractorVisitor::extractFunction(const FunctionDecl *fd, Sym fn) {
         const Sym place = placeForVar(fd->getParamDecl(i));
         facts.param_entry.push_back({place, fn, entry});
         facts.lifetime_end.push_back({place, exit});
+        const clang::QualType param_type = fd->getParamDecl(i)->getType();
+        if (param_type->isPointerType()) {
+            pointerPlace(place, param_type->getPointeeType());
+        }
         emitVlaSizeEvents(fd->getParamDecl(i)->getType(), entry);
     }
 
