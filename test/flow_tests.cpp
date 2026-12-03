@@ -1032,3 +1032,20 @@ TEST(FlowDecl, InternalTentativeIncompleteArrayIsRejected) {
                    "void f(void) { (void)a; }",
                    "err_extract");
 }
+
+TEST(FlowNestedRole, WriteThroughInnerMutableUnderSharedIsRejected) {
+    expectRejected("void a(int *MUT_BORROW *BORROW p) { **p = 1; }",
+                   "err_mutated_borrow");
+}
+
+TEST(FlowNestedRole, MoveInnerOwnerUnderSharedIsRejected) {
+    expectRejected("void b(int *OWNER *BORROW p) {"
+                   "  int *OWNER q = *p;"
+                   "  (void)q;"
+                   "}",
+                   "err_mut_conflict");
+}
+
+TEST(FlowNestedRole, WriteThroughMutableBorrowOfMutableBorrowIsAccepted) {
+    expectSafe("void c(int *MUT_BORROW *MUT_BORROW p) { **p = 1; }");
+}

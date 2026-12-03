@@ -438,6 +438,27 @@ void buildErrorRules(Database &db, Interner &interner) {
     DL_RULE(db.query, (Place, Base, Index),
             db.mut_borrow_place(Place) <= db.place_index(Place, Base, Index),
             db.mut_borrow_place(Base));
+    DL_RULE(db.query, (Place, Role, Base, Outer, Type, Inner),
+            db.place_pointee_role(Place, Role) <=
+                db.place_deref(Place, Base),
+            db.pointer_level(Base, Outer, Type),
+            db.level_succ(Inner, Outer),
+            db.role_resolved(Base, Inner, Role));
+    DL_RULE(db.query, (Place, Role),
+            db.owner_place(Place) <= db.place_pointee_role(Place, Role),
+            df::datalog::where<Role>(is_owner_role));
+    DL_RULE(db.query, (Place, Role),
+            db.borrow_place(Place) <= db.place_pointee_role(Place, Role),
+            df::datalog::where<Role>(is_shared_role));
+    DL_RULE(db.query, (Place, Role),
+            db.mut_borrow_place(Place) <= db.place_pointee_role(Place, Role),
+            df::datalog::where<Role>(is_mutable_role));
+    DL_RULE(db.query, (Place, Base),
+            db.shared_view(Place) <= db.place_deref(Place, Base),
+            db.borrow_place(Base));
+    DL_RULE(db.query, (Place, Base),
+            db.shared_view(Place) <= db.place_deref(Place, Base),
+            db.shared_view(Base));
 
     DL_RULE(db.query, (Point, Place, Value),
             db.strong_at(Point, Place) <= db.event_bind(Point, Place, Value));
@@ -517,6 +538,9 @@ void buildErrorRules(Database &db, Interner &interner) {
             db.slot_name(Place, Name) <= db.decl_name(Place, Name));
     DL_RULE(db.query, (Place, Name),
             db.slot_name(Place, Name) <= db.place_name(Place, Name));
+    DL_RULE(db.query, (Place, Name, Base),
+            db.slot_name(Place, Name) <= db.place_deref(Place, Base),
+            db.slot_name(Base, Name));
 
     DL_RULE(db.query, (Point, Place, Value, Name),
             db.err_use_after_move(Point, Name) <=
@@ -933,6 +957,11 @@ void buildErrorRules(Database &db, Interner &interner) {
             db.err_mutated_borrow(Point, Name) <=
                 db.event_store(Point, Place, Value),
             db.deref_base(Place, Base), db.borrow_place(Base),
+            db.slot_name(Base, Name));
+    DL_RULE(db.query, (Point, Name, Place, Value, Base),
+            db.err_mutated_borrow(Point, Name) <=
+                db.event_store(Point, Place, Value),
+            db.shared_view(Place), db.deref_base(Place, Base),
             db.slot_name(Base, Name));
     DL_RULE(db.query, (Point, Name, Place, Value, Base),
             db.err_owner_write(Point, Name) <=

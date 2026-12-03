@@ -169,7 +169,9 @@
     X(deref_base, 2)                                                           \
     X(union_place, 1)                                                          \
     X(union_view, 2)                                                           \
-    X(place_within, 2)
+    X(place_within, 2)                                                         \
+    X(place_pointee_role, 2)                                                   \
+    X(shared_view, 1)
 
 #define BCHK_ERR_RELATIONS(X)                                                  \
     X(err_unverified, 2)                                                       \
