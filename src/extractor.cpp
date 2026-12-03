@@ -541,6 +541,9 @@ void FactExtractorVisitor::handleFunction(const FunctionDecl *fd) {
     if (fd->isNoReturn()) {
         facts.fn_noreturn.push_back({fn});
     }
+    if (fd->isMain()) {
+        facts.fn_main.push_back({fn});
+    }
     if (fd->isVariadic()) {
         facts.fn_variadic.push_back({fn});
     }

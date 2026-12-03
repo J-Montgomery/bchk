@@ -17,6 +17,7 @@
     X(fn_entry, 2)                                                             \
     X(fn_exit, 2)                                                              \
     X(fn_noreturn, 1)                                                          \
+    X(fn_main, 1)                                                              \
     X(fn_variadic, 1)                                                          \
     X(fn_inline, 1)                                                            \
     X(fn_linkage, 2)                                                           \
@@ -183,6 +184,7 @@
     X(err_unsupported, 2)                                                      \
     X(err_noreturn, 2)                                                         \
     X(err_fallthrough, 2)                                                      \
+    X(err_main_param, 2)                                                       \
     X(err_unbodied_fn, 2)                                                      \
     X(err_banned_decl, 2)                                                      \
     X(err_ptr_missing_role, 2)                                                 \

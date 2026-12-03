@@ -104,6 +104,12 @@ static std::string format_err_static_borrow_esc(const std::array<Sym, 2> &args,
     return std::format("Static borrow esc: {}", in.lookup(args[1]));
 }
 
+static std::string format_err_main_param(const std::array<Sym, 2> &args,
+                                         const Interner &in) {
+    return std::format("owner role not allowed on main parameter: {}",
+                       in.lookup(args[1]));
+}
+
 static std::string format_err_fallthrough(const std::array<Sym, 2> &args,
                                           const Interner &in) {
     return std::format("function can fall off the end: {}",

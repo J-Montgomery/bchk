@@ -1060,3 +1060,16 @@ TEST(FlowRedecl, MatchingParameterRolesAreAccepted) {
     expectSafe("void take(int *BORROW p);"
                "void take(int *BORROW p) { (void)p; }");
 }
+
+TEST(FlowMain, OwnerArgvIsRejected) {
+    expectRejected("int main(int argc, char **OWNER argv) {"
+                   "  (void)argc; (void)argv; return 0;"
+                   "}",
+                   "err_main_param");
+}
+
+TEST(FlowMain, MutableBorrowArgvIsAccepted) {
+    expectSafe("int main(int argc, char *MUT_BORROW *MUT_BORROW argv) {"
+               "  (void)argc; (void)argv; return 0;"
+               "}");
+}
