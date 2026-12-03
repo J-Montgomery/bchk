@@ -16,6 +16,12 @@
 
 #define GLOBALS(...) __attribute__((annotate("bc_globals(" #__VA_ARGS__ ")")))
 
+#define OUT(...) __attribute__((annotate("bc_out(" #__VA_ARGS__ ")")))
+#define INIT(...) __attribute__((annotate("bc_init(" #__VA_ARGS__ ")")))
+#define MAY_INIT(...)                                                          \
+    __attribute__((annotate("bc_may_init(" #__VA_ARGS__ ")")))
+#define RETAIN(...) __attribute__((annotate("bc_retain(" #__VA_ARGS__ ")")))
+
 #else
 
 #define OWNER
@@ -23,6 +29,10 @@
 #define MUT_BORROW
 #define LIFETIME_BOUND(...)
 #define GLOBALS(...)
+#define OUT(...)
+#define INIT(...)
+#define MAY_INIT(...)
+#define RETAIN(...)
 #define DESTROY
 #define ASSUME_INIT
 

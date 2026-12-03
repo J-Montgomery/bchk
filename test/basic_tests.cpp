@@ -91,6 +91,53 @@ TEST(Annotations, LifetimeBoundsAndGlobalsParse) {
     });
 }
 
+TEST(ContractClauses, ValidClausesAreAccepted) {
+    expectCases({
+        {"void @(int *OWNER *MUT_BORROW out) OUT(out);", {}},
+        {"void @(int *OWNER *MUT_BORROW out) OUT(out) INIT(out);", {}},
+        {"void @(int *OWNER *MUT_BORROW out) MAY_INIT(out);", {}},
+        {"void @(int *OWNER *MUT_BORROW out) MAY_INIT(out) INIT(out);", {}},
+        {"void @(int *BORROW p) RETAIN(p);", {}},
+        {"void @(int *MUT_BORROW p) RETAIN(p);", {}},
+        {"void @(int *OWNER *MUT_BORROW a, int *OWNER *MUT_BORROW b)"
+         " OUT(a, b) INIT(a, b);",
+         {}},
+        {"void @(int *OWNER *MUT_BORROW out) OUT(0);", {}},
+        {"void @(int *OWNER *MUT_BORROW) OUT(0);", {}},
+    });
+}
+
+TEST(ContractClauses, SlotShapeIsChecked) {
+    expectCases({
+        {"void @(int *OWNER *OWNER out) OUT(out);", {"err_contract_slot"}},
+        {"void @(int **MUT_BORROW out) OUT(out);", {"err_contract_slot"}},
+        {"void @(int *OWNER out) OUT(out);", {"err_contract_slot"}},
+        {"void @(int out) OUT(out);", {"err_contract_slot"}},
+        {"void @(int **out) OUT(out);", {"err_ptr_missing_role"}},
+    });
+}
+
+TEST(ContractClauses, InitAndRetainAreChecked) {
+    expectCases({
+        {"void @(int *OWNER *MUT_BORROW out) INIT(out);",
+         {"err_contract_init"}},
+        {"void @(int *OWNER *MUT_BORROW out) OUT(out) MAY_INIT(out);",
+         {"err_contract_conflict"}},
+        {"void @(int *OWNER p) RETAIN(p);", {"err_contract_retain"}},
+        {"void @(int p) RETAIN(p);", {"err_contract_retain"}},
+        {"void @(int *p) RETAIN(p);", {"err_ptr_missing_role"}},
+    });
+}
+
+TEST(ContractClauses, ClauseTargetsAreResolved) {
+    expectCases({
+        {"void @(int *OWNER *MUT_BORROW out) OUT(missing);",
+         {"err_extract"}},
+        {"void @(int *OWNER *MUT_BORROW out) OUT(4);", {"err_extract"}},
+        {"void @(int *OWNER *MUT_BORROW out) OUT();", {"err_extract"}},
+    });
+}
+
 TEST(BannedDecl, ThreadStorageIsRejected) {
     expectCases({
         {"_Thread_local int @;", {"err_banned_decl"}},

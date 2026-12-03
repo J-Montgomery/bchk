@@ -26,6 +26,10 @@
     X(fn_param, 3)                                                             \
     X(param_entry, 3)                                                          \
     X(param_idx, 3)                                                            \
+    X(fn_out, 2)                                                               \
+    X(fn_init, 2)                                                              \
+    X(fn_may_init, 2)                                                          \
+    X(fn_retain, 2)                                                            \
     X(knr_promoted, 2)                                                         \
     X(fn_lifetime_bound, 3)                                                    \
     X(fn_global_effect, 3)                                                     \
@@ -117,6 +121,7 @@
     X(place_weak, 1)                                                           \
     X(owner_place, 1)                                                          \
     X(owner_param, 1)                                                          \
+    X(contract_slot, 2)                                                        \
     X(strong_at, 2)                                                            \
     X(live_before, 2)                                                          \
     X(live_after, 2)                                                           \
@@ -205,4 +210,8 @@
     X(err_mutated_borrow, 2)                                                   \
     X(err_static_borrow_esc, 2)                                                \
     X(err_contract_mismatch, 2)                                                \
+    X(err_contract_slot, 2)                                                    \
+    X(err_contract_init, 2)                                                    \
+    X(err_contract_retain, 2)                                                  \
+    X(err_contract_conflict, 2)                                                \
     X(err_unbound_ptr, 2)

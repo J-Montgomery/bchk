@@ -17,6 +17,7 @@
 #include <llvm/Config/llvm-config.h>
 #include <llvm/Support/raw_ostream.h>
 
+#include <algorithm>
 #include <array>
 #include <cctype>
 #include <cstdint>
@@ -250,6 +251,10 @@ class FactExtractorVisitor
     void resolvePending();
     void parseLifetimeBound(const PendingAnnotation &pending);
     void parseGlobals(const PendingAnnotation &pending);
+    void parseParamClause(const PendingAnnotation &pending,
+                          std::string_view head);
+    Sym resolveParamIndex(const PendingAnnotation &pending,
+                          std::string_view target);
     Sym resolveTarget(const PendingAnnotation &pending,
                       std::string_view target);
     Sym resolveGlobalPath(const PendingAnnotation &pending,
@@ -3312,6 +3317,17 @@ void FactExtractorVisitor::collectAnnotations(const clang::Decl *decl,
                 } else {
                     pending.push_back({decl, entity, fn, point, text});
                 }
+            } else if (text.starts_with("bc_out(") ||
+                       text.starts_with("bc_init(") ||
+                       text.starts_with("bc_may_init(") ||
+                       text.starts_with("bc_retain(")) {
+                if (fn == nullptr || !clang::isa<FunctionDecl>(decl)) {
+                    if (!system) {
+                        fail(point, "contract clause on a non-function " + text);
+                    }
+                } else {
+                    pending.push_back({decl, entity, fn, point, text});
+                }
             } else if (roleFromTag(text) == nullptr) {
                 if (!system) {
                     fail(point, "unknown annotation " + text);
@@ -3416,6 +3432,66 @@ void FactExtractorVisitor::parseGlobals(const PendingAnnotation &entry) {
                 {fn, interner.intern(kind), place});
         }
     }
+}
+
+void FactExtractorVisitor::parseParamClause(const PendingAnnotation &entry,
+                                            std::string_view head) {
+    std::string inner;
+    if (!parseWrapped(entry.text, head, inner)) {
+        fail(entry.point, "malformed contract clause " + entry.text);
+        return;
+    }
+    const Sym fn = functionSym(entry.fn);
+    for (const std::string &target : splitTopLevel(inner, ',')) {
+        if (target.empty()) {
+            fail(entry.point, "empty contract clause target");
+            continue;
+        }
+        const Sym index = resolveParamIndex(entry, target);
+        if (index < 0) {
+            continue;
+        }
+        if (head == "bc_out") {
+            facts.fn_out.push_back({fn, index});
+        } else if (head == "bc_init") {
+            facts.fn_init.push_back({fn, index});
+        } else if (head == "bc_may_init") {
+            facts.fn_may_init.push_back({fn, index});
+        } else {
+            facts.fn_retain.push_back({fn, index});
+        }
+    }
+}
+
+Sym FactExtractorVisitor::resolveParamIndex(const PendingAnnotation &entry,
+                                            std::string_view target) {
+    const std::string name = trim(target);
+    const bool digits =
+        !name.empty() && std::all_of(name.begin(), name.end(),
+                                     [](unsigned char c) {
+                                         return std::isdigit(c) != 0;
+                                     });
+    if (digits) {
+        std::size_t index = 0;
+        for (const char c : name) {
+            index = index * 10 + static_cast<std::size_t>(c - '0');
+            if (index > entry.fn->getNumParams()) {
+                break;
+            }
+        }
+        if (index >= entry.fn->getNumParams()) {
+            fail(entry.point, "parameter index out of range " + name);
+            return -1;
+        }
+        return argIndexSym(interner, index);
+    }
+    for (unsigned i = 0; i < entry.fn->getNumParams(); ++i) {
+        if (entry.fn->getParamDecl(i)->getNameAsString() == name) {
+            return argIndexSym(interner, i);
+        }
+    }
+    fail(entry.point, "unknown parameter " + name);
+    return -1;
 }
 
 Sym FactExtractorVisitor::resolveTarget(const PendingAnnotation &entry,
@@ -3671,6 +3747,14 @@ void FactExtractorVisitor::resolvePending() {
             parseLifetimeBound(entry);
         } else if (entry.text.starts_with("bc_globals(")) {
             parseGlobals(entry);
+        } else if (entry.text.starts_with("bc_out(")) {
+            parseParamClause(entry, "bc_out");
+        } else if (entry.text.starts_with("bc_init(")) {
+            parseParamClause(entry, "bc_init");
+        } else if (entry.text.starts_with("bc_may_init(")) {
+            parseParamClause(entry, "bc_may_init");
+        } else if (entry.text.starts_with("bc_retain(")) {
+            parseParamClause(entry, "bc_retain");
         } else {
             fail(entry.point, "unresolved annotation " + entry.text);
         }

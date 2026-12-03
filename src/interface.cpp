@@ -161,6 +161,31 @@ static std::string format_err_contract_mismatch(const std::array<Sym, 2> &args,
     return std::format("contract mismatch: {}", in.lookup(args[1]));
 }
 
+static std::string format_err_contract_slot(const std::array<Sym, 2> &args,
+                                            const Interner &in) {
+    return std::format(
+        "owner slot clause requires a mutable borrow of an owner pointer: {}",
+        in.lookup(args[1]));
+}
+
+static std::string format_err_contract_init(const std::array<Sym, 2> &args,
+                                            const Interner &in) {
+    return std::format("init clause requires an out or may-init clause: {}",
+                       in.lookup(args[1]));
+}
+
+static std::string format_err_contract_retain(const std::array<Sym, 2> &args,
+                                              const Interner &in) {
+    return std::format("retain clause requires a borrow parameter: {}",
+                       in.lookup(args[1]));
+}
+
+static std::string format_err_contract_conflict(const std::array<Sym, 2> &args,
+                                                const Interner &in) {
+    return std::format("conflicting contract clauses: {}",
+                       in.lookup(args[1]));
+}
+
 static std::string format_err_unbound_ptr(const std::array<Sym, 2> &args,
                                           const Interner &in) {
     return std::format("unbound ptr: {}", in.lookup(args[1]));

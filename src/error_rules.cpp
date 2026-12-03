@@ -63,8 +63,20 @@ void buildErrorRules(Database &db, Interner &interner) {
         return label == uninitialized_value;
     };
     auto is_owner_role = [owner_role](Sym role) { return role == owner_role; };
+    auto is_not_owner_role = [owner_role](Sym role) {
+        return role != owner_role;
+    };
     auto is_borrow_role = [borrow_role, mut_borrow_role](Sym role) {
         return role == borrow_role || role == mut_borrow_role;
+    };
+    auto is_not_borrow_role = [borrow_role, mut_borrow_role](Sym role) {
+        return role != borrow_role && role != mut_borrow_role;
+    };
+    auto is_not_mutable_role = [mut_borrow_role](Sym role) {
+        return role != mut_borrow_role;
+    };
+    auto is_not_pointer_kind = [pointer_kind](Sym kind) {
+        return kind != pointer_kind;
     };
     auto is_shared_role = [borrow_role](Sym role) {
         return role == borrow_role;
@@ -962,6 +974,79 @@ void buildErrorRules(Database &db, Interner &interner) {
             db.role_resolved(Place, Level, Role),
             df::datalog::where<Role>(is_owner_role),
             db.decl_point(Place, Point), db.decl_name(Place, Name));
+
+    DL_RULE(db.query, (Fn, Index),
+            db.contract_slot(Fn, Index) <= db.fn_out(Fn, Index));
+    DL_RULE(db.query, (Fn, Index),
+            db.contract_slot(Fn, Index) <= db.fn_may_init(Fn, Index));
+
+    DL_RULE(db.query, (Fn, Index, Place, Level, Role, Point, Name),
+            db.err_contract_slot(Point, Name) <=
+                db.contract_slot(Fn, Index),
+            db.fn_param(Fn, Index, Place),
+            db.role_resolved(Place, Level, Role),
+            df::datalog::where<Level>(is_outer_level),
+            df::datalog::where<Role>(is_not_mutable_role),
+            db.decl_point(Place, Point), db.decl_name(Place, Name));
+    DL_RULE(db.query, (Fn, Index, Place, Level, Role, Type, Kind, Inner,
+                      InnerKind, Point, Name),
+            db.err_contract_slot(Point, Name) <=
+                db.contract_slot(Fn, Index),
+            db.fn_param(Fn, Index, Place),
+            db.role_resolved(Place, Level, Role),
+            df::datalog::where<Level>(is_outer_level),
+            db.place_type(Place, Type), db.type_kind(Type, Kind),
+            df::datalog::where<Kind>(is_pointer_kind),
+            db.type_pointee(Type, Inner),
+            db.type_kind(Inner, InnerKind),
+            df::datalog::where<InnerKind>(is_not_pointer_kind),
+            db.decl_point(Place, Point), db.decl_name(Place, Name));
+    DL_RULE(db.query, (Fn, Index, Place, Type, Kind, Point, Name),
+            db.err_contract_slot(Point, Name) <=
+                db.contract_slot(Fn, Index),
+            db.fn_param(Fn, Index, Place), db.place_type(Place, Type),
+            db.type_kind(Type, Kind),
+            df::datalog::where<Kind>(is_not_pointer_kind),
+            db.decl_point(Place, Point), db.decl_name(Place, Name));
+    DL_RULE(db.query, (Fn, Index, Place, Outer, OuterRole, Inner, InnerRole,
+                      Point, Name),
+            db.err_contract_slot(Point, Name) <=
+                db.contract_slot(Fn, Index),
+            db.fn_param(Fn, Index, Place),
+            db.role_resolved(Place, Outer, OuterRole),
+            df::datalog::where<Outer>(is_outer_level),
+            df::datalog::where<OuterRole>(is_mutable_role),
+            db.role_resolved(Place, Inner, InnerRole),
+            db.level_succ(Inner, Outer),
+            df::datalog::where<InnerRole>(is_not_owner_role),
+            db.decl_point(Place, Point), db.decl_name(Place, Name));
+
+    DL_RULE(db.query, (Fn, Index, Place, Point, Name),
+            db.err_contract_init(Point, Name) <=
+                db.fn_init(Fn, Index), db.fn_param(Fn, Index, Place),
+            !db.fn_out(Fn, Index), !db.fn_may_init(Fn, Index),
+            db.decl_point(Place, Point), db.decl_name(Place, Name));
+
+    DL_RULE(db.query, (Fn, Index, Place, Point, Name),
+            db.err_contract_conflict(Point, Name) <=
+                db.fn_out(Fn, Index), db.fn_may_init(Fn, Index),
+            db.fn_param(Fn, Index, Place),
+            db.decl_point(Place, Point), db.decl_name(Place, Name));
+
+    DL_RULE(db.query, (Fn, Index, Place, Level, Role, Point, Name),
+            db.err_contract_retain(Point, Name) <=
+                db.fn_retain(Fn, Index), db.fn_param(Fn, Index, Place),
+            db.role_resolved(Place, Level, Role),
+            df::datalog::where<Level>(is_outer_level),
+            df::datalog::where<Role>(is_not_borrow_role),
+            db.decl_point(Place, Point), db.decl_name(Place, Name));
+    DL_RULE(db.query, (Fn, Index, Place, Type, Kind, Point, Name),
+            db.err_contract_retain(Point, Name) <=
+                db.fn_retain(Fn, Index), db.fn_param(Fn, Index, Place),
+            db.place_type(Place, Type), db.type_kind(Type, Kind),
+            df::datalog::where<Kind>(is_not_pointer_kind),
+            db.decl_point(Place, Point), db.decl_name(Place, Name));
+
     DL_RULE(db.query, (Point, Name, Slot, Value, Origin, Form),
             db.err_static_borrow_esc(Point, Name) <=
                 db.event_store(Point, Slot, Value),
@@ -1287,6 +1372,18 @@ void buildErrorRules(Database &db, Interner &interner) {
     DL_RULE(db.query, (Point, Reason),
             db.err_unverified(Point, Reason) <=
                 db.err_main_param(Point, Reason));
+    DL_RULE(db.query, (Point, Reason),
+            db.err_unverified(Point, Reason) <=
+                db.err_contract_slot(Point, Reason));
+    DL_RULE(db.query, (Point, Reason),
+            db.err_unverified(Point, Reason) <=
+                db.err_contract_init(Point, Reason));
+    DL_RULE(db.query, (Point, Reason),
+            db.err_unverified(Point, Reason) <=
+                db.err_contract_retain(Point, Reason));
+    DL_RULE(db.query, (Point, Reason),
+            db.err_unverified(Point, Reason) <=
+                db.err_contract_conflict(Point, Reason));
 }
 
 }
