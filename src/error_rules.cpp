@@ -446,11 +446,15 @@ void buildErrorRules(Database &db, Interner &interner) {
             !db.uninit_value(Value));
     DL_RULE(db.query, (Point, Place, Value),
             db.uninit_after(Point, Place) <= db.event_bind(Point, Place, Value),
-            db.uninit_value(Value));
+            db.uninit_value(Value), !db.assume_init(Place));
     DL_RULE(db.query, (Point, Child, Parent, Value),
             db.uninit_after(Point, Child) <=
                 db.event_bind(Point, Parent, Value),
-            db.place_contains(Child, Parent), db.uninit_value(Value));
+            db.place_contains(Child, Parent), db.uninit_value(Value),
+            !db.assume_init(Child));
+    DL_RULE(db.query, (Point, Place, Value),
+            db.live_after(Point, Place) <= db.event_bind(Point, Place, Value),
+            db.uninit_value(Value), db.assume_init(Place));
     DL_RULE(db.query, (Point, Place, Value),
             db.live_after(Point, Place) <= db.event_store(Point, Place, Value));
     DL_RULE(db.query, (Point, Place),
@@ -657,6 +661,41 @@ void buildErrorRules(Database &db, Interner &interner) {
             db.interior_value(Value) <=
                 db.value_select(Value, Cond, Yes, No),
             db.interior_value(No));
+    DL_RULE(db.query, (Value, Place, Point, Slot),
+            db.compound_escape(Value) <= db.value_compound(Value, Place),
+            db.event_bind(Point, Slot, Value));
+    DL_RULE(db.query, (Value, Place, Point, Slot),
+            db.compound_escape(Value) <= db.value_compound(Value, Place),
+            db.event_store(Point, Slot, Value));
+    DL_RULE(db.query, (Value, Place, Call, Index),
+            db.compound_escape(Value) <= db.value_compound(Value, Place),
+            db.call_arg(Call, Index, Value));
+    DL_RULE(db.query, (Value, Place, Fn, Point),
+            db.compound_escape(Value) <= db.value_compound(Value, Place),
+            db.event_return(Fn, Point, Value));
+    DL_RULE(db.query, (Result, Point, Place, Rhs),
+            db.compound_escape(Result) <=
+                db.assign_value(Result, Point, Place, Rhs),
+            db.compound_escape(Rhs));
+    DL_RULE(db.query, (Value, Result, Point, Place, CompoundPlace),
+            db.compound_escape(Value) <=
+                db.assign_value(Result, Point, Place, Value),
+            db.value_compound(Value, CompoundPlace));
+    DL_RULE(db.query, (Value, Source, Kind, Type),
+            db.compound_escape(Value) <=
+                db.value_cast(Value, Source, Kind, Type),
+            db.compound_escape(Source));
+    DL_RULE(db.query, (Value, Cond, Yes, No),
+            db.compound_escape(Value) <=
+                db.value_select(Value, Cond, Yes, No),
+            db.compound_escape(Yes));
+    DL_RULE(db.query, (Value, Cond, Yes, No),
+            db.compound_escape(Value) <=
+                db.value_select(Value, Cond, Yes, No),
+            db.compound_escape(No));
+    DL_RULE(db.query, (Value, Left, Right),
+            db.compound_escape(Value) <= db.value_arith(Value, Left, Right),
+            db.compound_escape(Left));
 
     DL_RULE(db.query, (Point, Slot, Value),
             db.slot_holds(Point, Slot, Value) <=
@@ -840,6 +879,12 @@ void buildErrorRules(Database &db, Interner &interner) {
             db.value_origin_of(Value, Origin), db.decl_form(Origin, Form),
             df::datalog::where<Form>(is_frame_form), db.slot_name(Origin, Name),
             db.return_borrow(Fn));
+    DL_RULE(db.query, (Point, Name, Fn, Value, Origin, Base, End),
+            db.err_dangling_ret(Point, Name) <=
+                db.event_return(Fn, Point, Value),
+            db.value_origin_of(Value, Origin),
+            db.place_within(Origin, Base), db.lifetime_end(Base, End),
+            db.slot_name(Origin, Name), db.return_borrow(Fn));
     DL_RULE(db.query, (Fn, Ret, Level, Role),
             db.return_borrow(Fn) <= db.fn_return_entity(Fn, Ret),
             db.role_resolved(Ret, Level, Role),
@@ -958,6 +1003,10 @@ void buildErrorRules(Database &db, Interner &interner) {
                 db.value_cast(Value, Source, Kind, Type),
             db.value_point(Value, Point),
             df::datalog::where<Kind>(is_integral_to_pointer));
+    DL_RULE(db.query, (Point, Place, Value),
+            db.err_unsupported(Point, Place) <=
+                db.compound_escape(Value), db.value_compound(Value, Place),
+            db.value_point(Value, Point));
 
     DL_RULE(db.query, (Parent, Name, First, Second, FirstIndex, SecondIndex,
                       Kind, WritePoint, Place, AccessPoint, Other),
@@ -1056,6 +1105,9 @@ void buildErrorRules(Database &db, Interner &interner) {
                 db.err_role_conversion(Point, Reason));
     DL_RULE(db.query, (Point, Reason),
             db.err_unverified(Point, Reason) <= db.err_cast(Point, Reason));
+    DL_RULE(db.query, (Point, Reason),
+            db.err_unverified(Point, Reason) <=
+                db.err_unsupported(Point, Reason));
 }
 
 }

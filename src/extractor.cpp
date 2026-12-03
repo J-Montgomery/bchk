@@ -319,6 +319,7 @@ class FactExtractorVisitor
     std::unordered_map<std::string, Sym> child_places;
     std::unordered_map<Sym, clang::QualType> place_types;
     std::unordered_map<const clang::CompoundLiteralExpr *, Sym> compound_places;
+    std::unordered_set<Sym> automatic_compounds;
     std::unordered_map<const clang::StringLiteral *, Sym> string_places;
     std::unordered_map<const VarDecl *, Sym> global_entries;
     std::unordered_map<const VarDecl *, GlobalPending> global_pending;
@@ -1917,12 +1918,15 @@ Sym FactExtractorVisitor::compoundPlace(const clang::CompoundLiteralExpr *lit) {
     compound_places[lit] = place;
     facts.place_storage.push_back({place, interner.intern("literal")});
     facts.place_type.push_back({place, typeSym(lit->getType())});
+    facts.place_name.push_back(
+        {place, interner.intern("compound literal")});
     place_types[place] = lit->getType();
     const Points points = mintPoints(lit);
     emitTypeEntity(place, lit->getType(), points.start, "");
     emitInitializer(place, lit->getType(), lit->getInitializer(), points.start,
                     lit->isFileScope());
     if (!lit->isFileScope()) {
+        automatic_compounds.insert(place);
         scope_literals[scopeSym(normalizeScope(lit))].push_back(place);
     }
     return place;
@@ -1934,6 +1938,7 @@ Sym FactExtractorVisitor::temporaryPlace(clang::QualType type,
         interner.freshen("temporary:" + std::to_string(++place_seq));
     facts.place_storage.push_back({place, interner.intern("temporary")});
     facts.place_type.push_back({place, typeSym(type)});
+    facts.place_name.push_back({place, interner.intern("temporary")});
     place_types[place] = type;
     recordLoc(place, expr->getSourceRange());
     pending_temps.push_back(place);
@@ -2892,6 +2897,9 @@ Sym FactExtractorVisitor::decodeExpr(const clang::Expr *expr,
                 if (place >= 0) {
                     value = freshValue("address");
                     facts.value_addr.push_back({value, place, points.start});
+                    if (automatic_compounds.count(place) != 0) {
+                        facts.value_compound.push_back({value, place});
+                    }
                 } else {
                     value = unknownValue(points.mid);
                 }
@@ -3050,6 +3058,9 @@ Sym FactExtractorVisitor::decodeExpr(const clang::Expr *expr,
             value = freshValue("decay");
             if (place >= 0) {
                 facts.value_decay.push_back({value, place, points.start});
+                if (automatic_compounds.count(place) != 0) {
+                    facts.value_compound.push_back({value, place});
+                }
             }
             break;
         }
@@ -3154,6 +3165,9 @@ Sym FactExtractorVisitor::decodeExpr(const clang::Expr *expr,
         const Sym place = compoundPlace(literal);
         value = freshValue("address");
         facts.value_addr.push_back({value, place, points.start});
+        if (!literal->isFileScope()) {
+            facts.value_compound.push_back({value, place});
+        }
     } else if (const auto *string = clang::dyn_cast<clang::StringLiteral>(e)) {
         const Sym place = stringPlace(string);
         value = freshValue("string");

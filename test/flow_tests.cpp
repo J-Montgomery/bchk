@@ -886,3 +886,34 @@ TEST(FlowRestore, RestoringMutableBorrowFieldIsAccepted) {
                "  return old;"
                "}");
 }
+
+TEST(FlowAssume, AssumeInitSuppliesValidState) {
+    expectSafe("void f(void) {"
+               "  int *BORROW p ASSUME_INIT;"
+               "  int v = *p;"
+               "  (void)v;"
+               "}");
+}
+
+TEST(FlowCompound, EscapingCompoundLiteralIsRejected) {
+    expectRejected("int *BORROW f(void) { return (int[]){1, 2, 3}; }",
+                   "err_unsupported");
+}
+
+TEST(FlowCompound, CompoundLiteralStoredInSlotIsRejected) {
+    expectRejected("int f(int c) {"
+                   "  int *BORROW p = 0;"
+                   "  if (c) p = (int[]){1, 2};"
+                   "  return *p;"
+                   "}",
+                   "err_unsupported");
+}
+
+TEST(FlowCompound, ImmediateCompoundLiteralReadIsAccepted) {
+    expectSafe("int f(void) { int x = ((int[]){7})[0]; return x; }");
+}
+
+TEST(FlowCompound, FileScopeCompoundLiteralIsAccepted) {
+    expectSafe("int *BORROW p = (int[]){2, 4};"
+               "void f(void) { int v = p[0]; (void)v; }");
+}
