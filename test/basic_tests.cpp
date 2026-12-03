@@ -640,6 +640,14 @@ TEST(Allocation, StackOwnerIsNotALeak) {
     expectSafe("void f(void) { int x = 0; int *OWNER p = &x; (void)p; }");
 }
 
+TEST(Allocation, EarlyReturnLeakIsRejected) {
+    expectRejected("void *OWNER alloc(unsigned long n);"
+                   "DESTROY void release(void *OWNER p);"
+                   "int f(int c) { void *OWNER p = alloc(1);"
+                   " if (c) return 1; release(p); return 0; }",
+                   "err_leak");
+}
+
 TEST(BannedDecl, ThreadStorageIsRejected) {
     expectCases({
         {"_Thread_local int @;", {"err_banned_decl"}},

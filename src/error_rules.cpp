@@ -321,6 +321,18 @@ void buildErrorRules(Database &db, Interner &interner) {
             df::datalog::where<Form>(is_frame_form), db.owner_place(Place),
             db.slot_holds(Before, Place, Value), db.alloc_value(Value),
             !db.moved_before(Before, Place), db.slot_name(Place, Name));
+    DL_RULE(db.query, (Point, Place, Value, Form, Name),
+            db.err_leak(Point, Name) <= db.return_point(Point),
+            db.live_before(Point, Place), db.decl_form(Place, Form),
+            df::datalog::where<Form>(is_frame_form), db.owner_place(Place),
+            db.slot_holds(Point, Place, Value), db.alloc_value(Value),
+            db.slot_name(Place, Name));
+    DL_RULE(db.query, (Fn, Point, Place, Value, Form, Name),
+            db.err_leak(Point, Name) <= db.fn_exit(Fn, Point),
+            db.live_before(Point, Place), db.decl_form(Place, Form),
+            df::datalog::where<Form>(is_frame_form), db.owner_place(Place),
+            db.slot_holds(Point, Place, Value), db.alloc_value(Value),
+            db.slot_name(Place, Name));
     DL_RULE(db.query, (Call, Fn, Start, Mid, Index, Value, Point, Slot, Name),
             db.err_double_free(Mid, Name) <=
                 db.fn_call(Call, Fn, Start), db.value_point(Call, Mid),
