@@ -34,6 +34,9 @@ llvm::cl::list<std::string>
 llvm::cl::list<std::string>
     summary_files("bchk-summaries", llvm::cl::cat(bchk_category),
                   llvm::cl::desc("path to a summary file"));
+llvm::cl::list<std::string>
+    profile_files("bchk-profile", llvm::cl::cat(bchk_category),
+                  llvm::cl::desc("path to a library profile file"));
 llvm::cl::list<std::string> disable_classes(
     "bchk-disable", llvm::cl::cat(bchk_category),
     llvm::cl::desc("suppress comma-separated errors and warnings"),
@@ -163,7 +166,9 @@ int main(int argc, const char **argv) {
         options_parser.getSourcePathList();
     std::vector<std::string> summary_paths(summary_files.begin(),
                                            summary_files.end());
-    if (!summary_paths.empty()) {
+    std::vector<std::string> profile_paths(profile_files.begin(),
+                                           profile_files.end());
+    if (!summary_paths.empty() || !profile_paths.empty()) {
         std::string summary_dir = ".";
         std::vector<std::string> summary_args;
         if (!sources.empty()) {
@@ -171,8 +176,14 @@ int main(int argc, const char **argv) {
                 summaryCommandLine(options_parser.getCompilations(),
                                    sources.front(), summary_dir);
         }
-        bchk::generateSummaryFacts(facts, summary_dir, summary_paths,
-                                   summary_args);
+        if (!profile_paths.empty()) {
+            bchk::generateSummaryFacts(facts, summary_dir, profile_paths,
+                                       summary_args, "profile");
+        }
+        if (!summary_paths.empty()) {
+            bchk::generateSummaryFacts(facts, summary_dir, summary_paths,
+                                       summary_args);
+        }
     }
 
     bchk::Database db;
