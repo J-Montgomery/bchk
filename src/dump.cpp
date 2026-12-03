@@ -56,6 +56,9 @@ void dumpRelations(const bchk::Database &db, const Interner &interner,
 
 #define DUMP_RELATIONS(name, arity) dumpFile(#name, db.name.peek());
     BCHK_RELATIONS(DUMP_RELATIONS)
+#define DUMP_DERIVED_RELATIONS(name, arity) DUMP_RELATIONS(name, arity)
+    BCHK_DERIVED_RELATIONS(DUMP_DERIVED_RELATIONS)
+#undef DUMP_DERIVED_RELATIONS
 #define DUMP_ERROR_RELATIONS(name, arity) DUMP_RELATIONS(name, arity)
 #undef DUMP_ERROR_RELATIONS
 #undef DUMP_RELATIONS

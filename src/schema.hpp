@@ -4,6 +4,7 @@
     X(point, 1)                                                                \
     X(point_phase, 2)                                                          \
     X(cfg_edge, 2)                                                             \
+    X(eval_edge, 2)                                                            \
     X(full_expr_end, 1)                                                        \
     X(scope_begin, 2)                                                          \
     X(scope_end, 2)                                                            \
@@ -38,6 +39,7 @@
     X(indirect_call, 2)                                                        \
     X(event_bind, 3)                                                           \
     X(event_store, 3)                                                          \
+    X(assign_value, 4)                                                         \
     X(event_load, 3)                                                           \
     X(event_return, 3)                                                         \
     X(event_return_place, 3)                                                   \
@@ -104,7 +106,29 @@
     X(user_decl, 1)                                                            \
     X(contains_pointer, 1)                                                     \
     X(banned_type, 1)                                                          \
-    X(needs_contract, 1)
+    X(needs_contract, 1)                                                       \
+    X(flow_edge, 2)                                                            \
+    X(known_place, 1)                                                          \
+    X(place_contains, 2)                                                       \
+    X(place_weak, 1)                                                           \
+    X(owner_place, 1)                                                          \
+    X(owner_param, 1)                                                          \
+    X(strong_at, 2)                                                            \
+    X(live_before, 2)                                                          \
+    X(live_after, 2)                                                           \
+    X(uninit_before, 2)                                                        \
+    X(uninit_after, 2)                                                         \
+    X(moved_before, 2)                                                         \
+    X(moved_after, 2)                                                          \
+    X(ended_before, 2)                                                         \
+    X(ended_after, 2)                                                          \
+    X(pointer_slot, 1)                                                         \
+    X(slot_name, 2)                                                            \
+    X(loaded_owner, 3)                                                         \
+    X(consumed_owner, 1)                                                       \
+    X(owner_consumer, 2)                                                       \
+    X(move_source, 2)                                                          \
+    X(uninit_value, 1)
 
 #define BCHK_ERR_RELATIONS(X)                                                  \
     X(err_unverified, 2)                                                       \

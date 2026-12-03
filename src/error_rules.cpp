@@ -1,5 +1,9 @@
 #include <datalog.hpp>
 
+#include <algorithm>
+#include <cctype>
+#include <string>
+
 #include "rules.hpp"
 #include "schema.hpp"
 
@@ -20,6 +24,8 @@ void buildErrorRules(Database &db, Interner &interner) {
     const Sym form_tentative = interner.intern("tentative");
     const Sym form_definition = interner.intern("definition");
     const Sym form_field = interner.intern("field");
+    const Sym owner_role = interner.intern("owner");
+    const Sym uninitialized_value = interner.intern("uninitialized");
 
     auto is_outer_level = [level0](Sym level) { return level == level0; };
     auto is_user_provenance = [system](Sym prov) { return prov != system; };
@@ -43,6 +49,18 @@ void buildErrorRules(Database &db, Interner &interner) {
                form == form_field;
     };
     auto roles_differ = [](Sym first, Sym second) { return first != second; };
+    auto is_uninitialized_label = [uninitialized_value](Sym label) {
+        return label == uninitialized_value;
+    };
+    auto is_owner_role = [owner_role](Sym role) { return role == owner_role; };
+    auto points_differ = [](Sym first, Sym second) { return first != second; };
+    auto is_dynamic_index = [&interner](Sym index) {
+        const std::string text(interner.lookup(index));
+        return text.empty() ||
+               std::any_of(text.begin(), text.end(), [](unsigned char c) {
+                   return std::isdigit(c) == 0;
+               });
+    };
 
     DL_RULE(db.query, (Entity, Level, Role),
             db.role_declared(Entity, Level) <=
@@ -171,6 +189,194 @@ void buildErrorRules(Database &db, Interner &interner) {
             db.decl_provenance(Fn, Prov),
             df::datalog::where<Prov>(is_system_provenance));
 
+    DL_RULE(db.query, (From, To),
+            db.flow_edge(From, To) <= db.cfg_edge(From, To));
+    DL_RULE(db.query, (From, To),
+            db.flow_edge(From, To) <= db.eval_edge(From, To));
+
+    DL_RULE(db.query, (Place, Kind),
+            db.known_place(Place) <= db.place_storage(Place, Kind));
+    DL_RULE(db.query, (Place), db.known_place(Place) <= db.global_var(Place));
+    DL_RULE(db.query, (Child, Base, Field),
+            db.known_place(Child) <= db.place_field(Child, Base, Field),
+            db.known_place(Base));
+    DL_RULE(db.query, (Child, Base, Index),
+            db.known_place(Child) <= db.place_index(Child, Base, Index),
+            db.known_place(Base));
+
+    DL_RULE(db.query, (Child, Parent, Field),
+            db.place_contains(Child, Parent) <=
+                db.place_field(Child, Parent, Field));
+    DL_RULE(db.query, (Child, Parent, Index),
+            db.place_contains(Child, Parent) <=
+                db.place_index(Child, Parent, Index));
+    DL_RULE(db.query, (Grand, Parent, Child, Field),
+            db.place_contains(Grand, Parent) <=
+                db.place_contains(Child, Parent),
+            db.place_field(Grand, Child, Field));
+    DL_RULE(db.query, (Grand, Parent, Child, Index),
+            db.place_contains(Grand, Parent) <=
+                db.place_contains(Child, Parent),
+            db.place_index(Grand, Child, Index));
+
+    DL_RULE(db.query, (Place, Base, Index),
+            db.place_weak(Place) <= db.place_index(Place, Base, Index),
+            df::datalog::where<Index>(is_dynamic_index));
+
+    DL_RULE(db.query, (Place, Level, Role),
+            db.owner_place(Place) <= db.role_resolved(Place, Level, Role),
+            df::datalog::where<Level>(is_outer_level),
+            df::datalog::where<Role>(is_owner_role));
+    DL_RULE(db.query, (Place, Base, Field, Level, Role),
+            db.owner_place(Place) <= db.place_field(Place, Base, Field),
+            db.role_resolved(Field, Level, Role),
+            df::datalog::where<Level>(is_outer_level),
+            df::datalog::where<Role>(is_owner_role));
+    DL_RULE(db.query, (Place, Base, Index),
+            db.owner_place(Place) <= db.place_index(Place, Base, Index),
+            db.owner_place(Base));
+
+    DL_RULE(db.query, (Point, Place, Value),
+            db.strong_at(Point, Place) <= db.event_bind(Point, Place, Value));
+    DL_RULE(db.query, (Point, Place, Value),
+            db.strong_at(Point, Place) <= db.event_store(Point, Place, Value),
+            !db.place_weak(Place));
+    DL_RULE(db.query, (Point, Place),
+            db.strong_at(Point, Place) <= db.lifetime_end(Place, Point));
+    DL_RULE(db.query, (Point, Child, Parent, Value),
+            db.strong_at(Point, Child) <= db.event_bind(Point, Parent, Value),
+            db.place_contains(Child, Parent));
+    DL_RULE(db.query, (Point, Child, Parent),
+            db.strong_at(Point, Child) <= db.lifetime_end(Parent, Point),
+            db.place_contains(Child, Parent));
+
+    DL_RULE(db.query, (Point, Place),
+            db.live_after(Point, Place) <= db.live_before(Point, Place),
+            !db.strong_at(Point, Place));
+    DL_RULE(db.query, (Point, Place),
+            db.uninit_after(Point, Place) <= db.uninit_before(Point, Place),
+            !db.strong_at(Point, Place));
+    DL_RULE(db.query, (Point, Place),
+            db.moved_after(Point, Place) <= db.moved_before(Point, Place),
+            !db.strong_at(Point, Place));
+    DL_RULE(db.query, (Point, Place),
+            db.ended_after(Point, Place) <= db.ended_before(Point, Place),
+            !db.strong_at(Point, Place));
+    DL_RULE(db.query, (Value, Label),
+            db.uninit_value(Value) <= db.value_const(Value, Label),
+            df::datalog::where<Label>(is_uninitialized_label));
+    DL_RULE(db.query, (Point, Place, Value),
+            db.live_after(Point, Place) <= db.event_bind(Point, Place, Value),
+            !db.uninit_value(Value));
+    DL_RULE(db.query, (Point, Place, Value),
+            db.uninit_after(Point, Place) <= db.event_bind(Point, Place, Value),
+            db.uninit_value(Value));
+    DL_RULE(db.query, (Point, Child, Parent, Value),
+            db.uninit_after(Point, Child) <=
+                db.event_bind(Point, Parent, Value),
+            db.place_contains(Child, Parent), db.uninit_value(Value));
+    DL_RULE(db.query, (Point, Place, Value),
+            db.live_after(Point, Place) <= db.event_store(Point, Place, Value));
+    DL_RULE(db.query, (Point, Place),
+            db.ended_after(Point, Place) <= db.lifetime_end(Place, Point));
+    DL_RULE(db.query, (Point, Child, Parent),
+            db.ended_after(Point, Child) <= db.lifetime_end(Parent, Point),
+            db.place_contains(Child, Parent));
+    DL_RULE(db.query, (Point, Place, From),
+            db.live_before(Point, Place) <= db.flow_edge(From, Point),
+            db.live_after(From, Place));
+    DL_RULE(db.query, (Point, Place, From),
+            db.uninit_before(Point, Place) <= db.flow_edge(From, Point),
+            db.uninit_after(From, Place));
+    DL_RULE(db.query, (Point, Place, From),
+            db.moved_before(Point, Place) <= db.flow_edge(From, Point),
+            db.moved_after(From, Place));
+    DL_RULE(db.query, (Point, Place, From),
+            db.ended_before(Point, Place) <= db.flow_edge(From, Point),
+            db.ended_after(From, Place));
+
+    DL_RULE(db.query, (Fn, Entry, Place),
+            db.live_after(Entry, Place) <= db.fn_entry(Fn, Entry),
+            db.param_entry(Place, Fn, Entry));
+    DL_RULE(db.query, (Fn, Entry, Place),
+            db.live_after(Entry, Place) <= db.fn_entry(Fn, Entry),
+            db.global_var(Place));
+
+    DL_RULE(db.query, (Place, Type, Kind),
+            db.pointer_slot(Place) <= db.place_type(Place, Type),
+            db.type_kind(Type, Kind),
+            df::datalog::where<Kind>(is_pointer_kind));
+    DL_RULE(db.query, (Place, Name),
+            db.slot_name(Place, Name) <= db.decl_name(Place, Name));
+    DL_RULE(db.query, (Place, Name),
+            db.slot_name(Place, Name) <= db.place_name(Place, Name));
+
+    DL_RULE(db.query, (Point, Place, Value, Name),
+            db.err_use_after_move(Point, Name) <=
+                db.event_load(Point, Place, Value),
+            db.known_place(Place), db.pointer_slot(Place),
+            db.uninit_before(Point, Place), db.slot_name(Place, Name));
+    DL_RULE(db.query, (Point, Place, Value, Name),
+            db.err_use_after_move(Point, Name) <=
+                db.event_load(Point, Place, Value),
+            db.known_place(Place), db.pointer_slot(Place),
+            db.moved_before(Point, Place), db.slot_name(Place, Name));
+    DL_RULE(db.query, (Point, Place, Value, Name),
+            db.err_uaf(Point, Name) <= db.event_load(Point, Place, Value),
+            db.known_place(Place), db.pointer_slot(Place),
+            db.ended_before(Point, Place), db.slot_name(Place, Name));
+
+    DL_RULE(db.query, (Point, Place, Value),
+            db.loaded_owner(Point, Place, Value) <=
+                db.event_load(Point, Place, Value),
+            db.owner_place(Place));
+    DL_RULE(db.query, (Value, Point, Place),
+            db.consumed_owner(Value) <= db.event_bind(Point, Place, Value),
+            db.owner_place(Place));
+    DL_RULE(db.query, (Value, Point, Place),
+            db.consumed_owner(Value) <= db.event_store(Point, Place, Value),
+            db.owner_place(Place));
+    DL_RULE(db.query, (Value, Call, Index, Fn, Point, Param),
+            db.consumed_owner(Value) <= db.call_arg(Call, Index, Value),
+            db.fn_call(Call, Fn, Point), db.fn_param(Fn, Index, Param),
+            db.owner_param(Param));
+    DL_RULE(db.query, (Value, Fn, Point, Ret),
+            db.consumed_owner(Value) <= db.event_return(Fn, Point, Value),
+            db.fn_return_entity(Fn, Ret), db.owner_param(Ret));
+    DL_RULE(db.query, (Param, Level, Role),
+            db.owner_param(Param) <= db.role_resolved(Param, Level, Role),
+            df::datalog::where<Level>(is_outer_level),
+            df::datalog::where<Role>(is_owner_role));
+    DL_RULE(db.query, (Value, Point, Place),
+            db.owner_consumer(Value, Point) <=
+                db.event_bind(Point, Place, Value),
+            db.owner_place(Place));
+    DL_RULE(db.query, (Value, Point, Place),
+            db.owner_consumer(Value, Point) <=
+                db.event_store(Point, Place, Value),
+            db.owner_place(Place));
+    DL_RULE(db.query, (Value, Point, Call, Index, Fn, Param),
+            db.owner_consumer(Value, Point) <= db.call_arg(Call, Index, Value),
+            db.fn_call(Call, Fn, Point), db.fn_param(Fn, Index, Param),
+            db.owner_param(Param));
+    DL_RULE(db.query, (Value, Point, Fn, Ret),
+            db.owner_consumer(Value, Point) <=
+                db.event_return(Fn, Point, Value),
+            db.fn_return_entity(Fn, Ret), db.owner_param(Ret));
+    DL_RULE(db.query, (Point, Place, Value),
+            db.move_source(Point, Place) <=
+                db.loaded_owner(Point, Place, Value),
+            db.consumed_owner(Value));
+    DL_RULE(db.query, (Point, Place, Result, Value, Other),
+            db.move_source(Point, Place) <=
+                db.assign_value(Result, Point, Place, Value),
+            db.owner_consumer(Result, Other), db.owner_place(Place),
+            df::datalog::where<Point, Other>(points_differ));
+    DL_RULE(db.query, (Point, Place),
+            db.moved_after(Point, Place) <= db.move_source(Point, Place));
+    DL_RULE(db.query, (Point, Place),
+            db.strong_at(Point, Place) <= db.move_source(Point, Place));
+
     DL_RULE(db.query, (Point, Reason),
             db.err_extract(Point, Reason) <= db.extract_failure(Point, Reason));
     DL_RULE(db.query, (Point, Fn, Call, CallPoint),
@@ -194,6 +400,11 @@ void buildErrorRules(Database &db, Interner &interner) {
     DL_RULE(db.query, (Point, Reason),
             db.err_unverified(Point, Reason) <=
                 db.err_unbodied_fn(Point, Reason));
+    DL_RULE(db.query, (Point, Reason),
+            db.err_unverified(Point, Reason) <=
+                db.err_use_after_move(Point, Reason));
+    DL_RULE(db.query, (Point, Reason),
+            db.err_unverified(Point, Reason) <= db.err_uaf(Point, Reason));
 }
 
 }

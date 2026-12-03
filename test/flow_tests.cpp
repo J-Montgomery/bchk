@@ -1,0 +1,269 @@
+#include <gtest/gtest.h>
+
+#include "test_utils.hpp"
+
+using namespace test;
+
+TEST(FlowInit, UninitializedPointerReadIsRejected) {
+    expectRejected(
+        "void f(void) { int *BORROW p; int *BORROW q = p; (void)q; }",
+        "err_use_after_move");
+}
+
+TEST(FlowInit, AssignmentOnEveryBranchIsAccepted) {
+    expectSafe("void f(int c) {"
+               "  int x = 0;"
+               "  int *BORROW p;"
+               "  if (c) p = &x; else p = &x;"
+               "  int *BORROW q = p;"
+               "  (void)q;"
+               "}");
+}
+
+TEST(FlowInit, AssignmentOnOneBranchIsRejected) {
+    expectRejected("void f(int c) {"
+                   "  int x = 0;"
+                   "  int *BORROW p;"
+                   "  if (c) p = &x;"
+                   "  int *BORROW q = p;"
+                   "  (void)q;"
+                   "}",
+                   "err_use_after_move");
+}
+
+TEST(FlowInit, DoWhileBodyEstablishesInitialization) {
+    expectSafe("void f(void) {"
+               "  int x = 0;"
+               "  int *BORROW p;"
+               "  do { p = &x; } while (0);"
+               "  int *BORROW q = p;"
+               "  (void)q;"
+               "}");
+}
+
+TEST(FlowInit, LoopBodyDoesNotEstablishInitialization) {
+    expectRejected("void f(int c) {"
+                   "  int x = 0;"
+                   "  int *BORROW p;"
+                   "  for (int i = 0; i < c; i++) p = &x;"
+                   "  int *BORROW q = p;"
+                   "  (void)q;"
+                   "}",
+                   "err_use_after_move");
+}
+
+TEST(FlowInit, StaticStorageStartsInitialized) {
+    expectSafe("int *BORROW g;"
+               "void f(void) { int *BORROW q = g; (void)q; }");
+}
+
+TEST(FlowInit, UninitializedFieldIsRejected) {
+    expectRejected("struct S { int *BORROW p; };"
+                   "void f(void) {"
+                   "  struct S s;"
+                   "  int *BORROW q = s.p;"
+                   "  (void)q;"
+                   "}",
+                   "err_use_after_move");
+}
+
+TEST(FlowInit, ZeroInitializedFieldIsAccepted) {
+    expectSafe("struct S { int *BORROW p; };"
+               "void f(void) {"
+               "  struct S s = {0};"
+               "  int *BORROW q = s.p;"
+               "  (void)q;"
+               "}");
+}
+
+TEST(FlowInit, ShortCircuitAssignmentIsNotDefinite) {
+    expectRejected("void f(int c) {"
+                   "  int x = 0;"
+                   "  int *BORROW p;"
+                   "  c && (p = &x);"
+                   "  int *BORROW q = p;"
+                   "  (void)q;"
+                   "}",
+                   "err_use_after_move");
+}
+
+TEST(FlowInit, ConditionalArmsAreDefinite) {
+    expectSafe("void f(int c) {"
+               "  int x = 0;"
+               "  int y = 0;"
+               "  int *BORROW p = c ? &x : &y;"
+               "  int *BORROW q = p;"
+               "  (void)q;"
+               "}");
+}
+
+TEST(FlowMove, OwnerTransferMarksSourceMoved) {
+    expectRejected("void f(void) {"
+                   "  int x = 0;"
+                   "  int *OWNER p = &x;"
+                   "  int *OWNER q = p;"
+                   "  int *BORROW r = p;"
+                   "  (void)q;"
+                   "  (void)r;"
+                   "}",
+                   "err_use_after_move");
+}
+
+TEST(FlowMove, ReassignmentRestoresReadability) {
+    expectSafe("void f(void) {"
+               "  int x = 0;"
+               "  int *OWNER p = &x;"
+               "  int *OWNER q = p;"
+               "  p = 0;"
+               "  int *BORROW r = p;"
+               "  (void)q;"
+               "  (void)r;"
+               "}");
+}
+
+TEST(FlowMove, BorrowCopyDoesNotMove) {
+    expectSafe("void f(void) {"
+               "  int x = 0;"
+               "  int *OWNER p = &x;"
+               "  int *BORROW b = p;"
+               "  int *BORROW r = p;"
+               "  (void)b;"
+               "  (void)r;"
+               "}");
+}
+
+TEST(FlowMove, CallArgumentMovesOwner) {
+    expectRejected("void take(int *OWNER p);"
+                   "void f(void) {"
+                   "  int x = 0;"
+                   "  int *OWNER p = &x;"
+                   "  take(p);"
+                   "  int *BORROW r = p;"
+                   "  (void)r;"
+                   "}",
+                   "err_use_after_move");
+}
+
+TEST(FlowInit, GotoPastDeclarationIsRejected) {
+    expectRejected("void f(int c) {"
+                   "  int *BORROW p;"
+                   "  if (c) goto L;"
+                   "  p = 0;"
+                   "L:"
+                   "  { int *BORROW q = p; (void)q; }"
+                   "}",
+                   "err_use_after_move");
+}
+
+TEST(FlowInit, SwitchJumpPastDeclarationIsRejected) {
+    expectRejected("void f(int n) {"
+                   "  int *BORROW p = 0;"
+                   "  switch (n) {"
+                   "    int *BORROW q;"
+                   "    case 0: { int *BORROW r = q; (void)r; } break;"
+                   "  }"
+                   "  (void)p;"
+                   "}",
+                   "err_use_after_move");
+}
+
+TEST(FlowInit, LabelBeforeDeclarationIsAccepted) {
+    expectSafe("void f(void) {"
+               "  goto L;"
+               "L:"
+               "  { int *BORROW p = 0; (void)p; }"
+               "}");
+}
+
+TEST(FlowInit, DereferenceOfUninitializedPointerIsRejected) {
+    expectRejected("void f(void) { int *BORROW q; int v = *q; (void)v; }",
+                   "err_use_after_move");
+}
+
+TEST(FlowInit, StaticLocalStartsInitialized) {
+    expectSafe("void f(void) {"
+               "  static int *BORROW s;"
+               "  int *BORROW q = s;"
+               "  (void)q;"
+               "}");
+}
+
+TEST(FlowInit, PartialArrayInitializerZeroFillsTail) {
+    expectSafe("void f(void) {"
+               "  int x = 0;"
+               "  int *BORROW a[4] = { &x };"
+               "  int *BORROW p = a[3];"
+               "  (void)p;"
+               "}");
+}
+
+TEST(FlowInit, EmptyArrayInitializerZeroFillsElements) {
+    expectSafe("void f(void) {"
+               "  int *BORROW a[4] = {};"
+               "  int *BORROW p = a[2];"
+               "  (void)p;"
+               "}");
+}
+
+TEST(FlowInit, DesignatedRecordInitializerZeroFillsOtherFields) {
+    expectSafe("struct P { int *BORROW p; int *BORROW q; };"
+               "void f(void) {"
+               "  int x = 0;"
+               "  struct P s = { .p = &x };"
+               "  int *BORROW w = s.q;"
+               "  (void)w;"
+               "}");
+}
+
+TEST(FlowInit, DynamicArrayIndexDoesNotEstablishInitialization) {
+    expectRejected("void f(int x) {"
+                   "  int *BORROW a[4];"
+                   "  for (int i = 0; i < 4; i++) a[i] = &x;"
+                   "  int *BORROW p = a[0];"
+                   "  (void)p;"
+                   "}",
+                   "err_use_after_move");
+}
+
+TEST(FlowMove, LvalueDereferenceAfterMoveIsRejected) {
+    expectRejected("void f(void) {"
+                   "  int x = 0;"
+                   "  int *OWNER a = &x;"
+                   "  int *OWNER b = a;"
+                   "  *a = 1;"
+                   "  (void)b;"
+                   "}",
+                   "err_use_after_move");
+}
+
+TEST(FlowMove, ChainedAssignmentDoesNotMoveOuterTarget) {
+    expectSafe("void f(void) {"
+               "  int x = 0;"
+               "  int *OWNER a;"
+               "  int *OWNER b;"
+               "  a = b = &x;"
+               "  (void)a;"
+               "}");
+}
+
+TEST(FlowMove, ChainedAssignmentMovesFromInnerTarget) {
+    expectRejected("void f(void) {"
+                   "  int x = 0;"
+                   "  int *OWNER a;"
+                   "  int *OWNER b;"
+                   "  a = b = &x;"
+                   "  (void)a;"
+                   "  (void)b;"
+                   "}",
+                   "err_use_after_move");
+}
+
+TEST(FlowMove, AssignmentInConditionDoesNotMove) {
+    expectSafe("void f(int c) {"
+               "  int x = 0;"
+               "  int *OWNER p = 0;"
+               "  if ((p = &x) != 0) { (void)p; }"
+               "  (void)c;"
+               "  (void)p;"
+               "}");
+}

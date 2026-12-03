@@ -218,11 +218,19 @@ class FactExtractorVisitor
     Sym decodeExpr(const clang::Expr *expr, const Points &points);
     void emitOperand(Sym parent, Sym parent_start, const clang::Expr *child,
                      unsigned index);
+    void evaluateLvalue(const clang::Expr *expr);
     void linkChild(const clang::Expr *child, Sym parent_start);
     void emitInitializer(Sym place, clang::QualType type,
                          const clang::Expr *init, Sym point, bool is_static);
     void emitZeroInitializer(Sym place, clang::QualType type, Sym point);
     void emitVlaSizeEvents(clang::QualType type, Sym point);
+    void emitEvalOrder(const clang::FunctionDecl *fd);
+    void orderStmt(const clang::Stmt *stmt);
+    void orderExpr(const clang::Expr *expr);
+    Sym orderInitializerTree(const clang::Expr *init, Sym previous);
+    Sym orderChildExpr(const clang::Expr *child, Sym previous);
+    const Points *lookupPoints(const clang::Stmt *stmt) const;
+    void addEval(Sym from, Sym to);
 
     void emitTypeEntity(Sym entity, clang::QualType qt, Sym point,
                         std::string_view name,
@@ -317,6 +325,7 @@ class FactExtractorVisitor
         static_names;
     std::unordered_map<Sym, std::vector<Sym>> scope_literals;
     std::unordered_set<const Stmt *> decoded_stmts;
+    std::unordered_set<const Stmt *> ordered_exprs;
     std::unordered_set<const VarDecl *> emitted_vars;
     std::unordered_set<Sym> emitted_types;
     std::unordered_set<const clang::TagDecl *> emitted_definitions;
@@ -1248,7 +1257,6 @@ Points FactExtractorVisitor::mintPoints(const Stmt *stmt) {
     Points points;
     points.start = mintPoint("stmt", stmt, true);
     points.mid = mintPoint("stmt", stmt, false);
-    facts.cfg_edge.push_back({points.start, points.mid});
     stmt_points[stmt] = points;
     return points;
 }
@@ -1524,6 +1532,7 @@ void FactExtractorVisitor::extractFunction(const FunctionDecl *fd, Sym fn) {
     }
 
     emitCfg(fd, entry, exit);
+    emitEvalOrder(fd);
     pending_temps.clear();
     current_fn.clear();
     current_fn_sym = -1;
@@ -1698,8 +1707,11 @@ void FactExtractorVisitor::decodeStmt(const Stmt *stmt, const Points &points) {
                     facts.event_return_place.push_back(
                         {current_fn_sym, points.mid, place});
                 }
+            } else {
+                facts.cfg_edge.push_back({points.start, points.mid});
             }
         } else if (const auto *expr = clang::dyn_cast<clang::Expr>(stmt)) {
+            facts.cfg_edge.push_back({points.start, points.mid});
             valueOfExpr(expr);
         } else if (clang::isa<clang::CompoundStmt>(stmt) ||
                    clang::isa<clang::IfStmt>(stmt) ||
@@ -1715,6 +1727,7 @@ void FactExtractorVisitor::decodeStmt(const Stmt *stmt, const Points &points) {
                    clang::isa<clang::DefaultStmt>(stmt) ||
                    clang::isa<clang::LabelStmt>(stmt) ||
                    clang::isa<clang::AttributedStmt>(stmt)) {
+            facts.cfg_edge.push_back({points.start, points.mid});
         } else {
             fail(points.mid, std::string("unsupported statement ") +
                                  stmt->getStmtClassName());
@@ -1739,6 +1752,46 @@ void FactExtractorVisitor::decodeDeclarator(const VarDecl *vd, Points points) {
         return;
     }
     emitInitializer(place, vd->getType(), vd->getInit(), points.mid, false);
+}
+
+void FactExtractorVisitor::evaluateLvalue(const clang::Expr *expr) {
+    if (expr == nullptr) {
+        return;
+    }
+    const clang::Expr *e = expr->IgnoreParenImpCasts();
+    if (const auto *unary = clang::dyn_cast<clang::UnaryOperator>(e)) {
+        if (unary->getOpcode() == clang::UO_Deref) {
+            valueOfExpr(unary->getSubExpr());
+        }
+        return;
+    }
+    if (const auto *member = clang::dyn_cast<clang::MemberExpr>(e)) {
+        if (member->isArrow()) {
+            valueOfExpr(member->getBase());
+        } else {
+            evaluateLvalue(member->getBase());
+        }
+        return;
+    }
+    if (const auto *subscript = clang::dyn_cast<clang::ArraySubscriptExpr>(e)) {
+        valueOfExpr(subscript->getBase());
+        valueOfExpr(subscript->getIdx());
+        return;
+    }
+    if (const auto *cast = clang::dyn_cast<clang::CastExpr>(e)) {
+        evaluateLvalue(cast->getSubExpr());
+        return;
+    }
+    if (const auto *designated =
+            clang::dyn_cast<clang::DesignatedInitExpr>(e)) {
+        evaluateLvalue(designated->getInit());
+        return;
+    }
+    if (const auto *opaque = clang::dyn_cast<clang::OpaqueValueExpr>(e)) {
+        if (opaque->getSourceExpr() != nullptr) {
+            evaluateLvalue(opaque->getSourceExpr());
+        }
+    }
 }
 
 Sym FactExtractorVisitor::pointerPlace(Sym base, clang::QualType pointee) {
@@ -1831,6 +1884,7 @@ Sym FactExtractorVisitor::indexPlace(Sym base, std::string_view index,
         {child, base, interner.intern(std::string(index))});
     place_types[child] = element_type;
     facts.place_type.push_back({child, typeSym(element_type)});
+    facts.place_name.push_back({child, interner.intern(std::string(index))});
     return child;
 }
 
@@ -1979,7 +2033,9 @@ void FactExtractorVisitor::emitVlaSizeEvents(clang::QualType type, Sym point) {
             valueOfExpr(size);
             if (cfg_stmts == nullptr ||
                 cfg_stmts->find(size) == cfg_stmts->end()) {
-                facts.cfg_edge.push_back({point, mintPoints(size).start});
+                const Points size_points = mintPoints(size);
+                facts.cfg_edge.push_back({point, size_points.start});
+                facts.cfg_edge.push_back({size_points.start, size_points.mid});
             }
         }
         emitVlaSizeEvents(array->getElementType(), point);
@@ -2068,7 +2124,30 @@ void FactExtractorVisitor::emitInitializer(Sym place, clang::QualType type,
         if (const auto *array =
                 clang::dyn_cast<clang::ArrayType>(canonical.getTypePtr())) {
             const clang::QualType element_type = array->getElementType();
-            for (unsigned i = 0; i < list->getNumInits(); ++i) {
+            const unsigned explicit_count = list->getNumInits();
+            uint64_t total = explicit_count;
+            const auto *fixed =
+                clang::dyn_cast<clang::ConstantArrayType>(array);
+            if (fixed != nullptr) {
+                total = fixed->getSize().getZExtValue();
+            }
+            const bool enumerate = fixed != nullptr &&
+                                   typeContainsPointer(element_type) &&
+                                   total <= 256;
+            if (enumerate) {
+                for (uint64_t i = 0; i < total; ++i) {
+                    const Sym child =
+                        indexPlace(place, std::to_string(i), element_type);
+                    if (i < explicit_count) {
+                        handle_element(child, element_type, list->getInit(i),
+                                       static_cast<unsigned>(i));
+                    } else {
+                        emitZeroInitializer(child, element_type, point);
+                    }
+                }
+                return;
+            }
+            for (unsigned i = 0; i < explicit_count; ++i) {
                 const Sym child =
                     indexPlace(place, std::to_string(i), element_type);
                 handle_element(child, element_type, list->getInit(i), i);
@@ -2123,11 +2202,23 @@ void FactExtractorVisitor::emitZeroInitializer(Sym place, clang::QualType type,
     }
     if (const auto *array =
             clang::dyn_cast<clang::ArrayType>(canonical.getTypePtr())) {
-        if (!typeContainsPointer(array->getElementType())) {
+        const clang::QualType element_type = array->getElementType();
+        if (!typeContainsPointer(element_type)) {
             return;
         }
-        const Sym bucket = indexPlace(place, "*", array->getElementType());
-        emitZeroInitializer(bucket, array->getElementType(), point);
+        if (const auto *fixed =
+                clang::dyn_cast<clang::ConstantArrayType>(array);
+            fixed != nullptr && fixed->getSize().getZExtValue() <= 256) {
+            const uint64_t total = fixed->getSize().getZExtValue();
+            for (uint64_t i = 0; i < total; ++i) {
+                emitZeroInitializer(
+                    indexPlace(place, std::to_string(i), element_type),
+                    element_type, point);
+            }
+            return;
+        }
+        const Sym bucket = indexPlace(place, "*", element_type);
+        emitZeroInitializer(bucket, element_type, point);
         return;
     }
     if (const auto *record = canonical->getAs<clang::RecordType>()) {
@@ -2355,8 +2446,241 @@ void FactExtractorVisitor::linkChild(const clang::Expr *child,
     if (cfg_stmts != nullptr && cfg_stmts->find(child) != cfg_stmts->end()) {
         return;
     }
-    const Points points = mintPoints(child);
-    facts.cfg_edge.push_back({points.mid, parent_start});
+    static_cast<void>(parent_start);
+    mintPoints(child);
+}
+
+const Points *
+FactExtractorVisitor::lookupPoints(const clang::Stmt *stmt) const {
+    if (stmt == nullptr) {
+        return nullptr;
+    }
+    const auto found = stmt_points.find(stmt);
+    return found == stmt_points.end() ? nullptr : &found->second;
+}
+
+void FactExtractorVisitor::addEval(Sym from, Sym to) {
+    if (from < 0 || to < 0 || from == to) {
+        return;
+    }
+    facts.eval_edge.push_back({from, to});
+}
+
+Sym FactExtractorVisitor::orderChildExpr(const clang::Expr *child,
+                                         Sym previous) {
+    if (child == nullptr) {
+        return previous;
+    }
+    const clang::Expr *stripped = child->IgnoreParenImpCasts();
+    if (const auto *list = clang::dyn_cast<clang::InitListExpr>(stripped)) {
+        return orderInitializerTree(list, previous);
+    }
+    const Points *points = lookupPoints(child);
+    if (points == nullptr) {
+        return previous;
+    }
+    orderExpr(child);
+    addEval(previous, points->start);
+    return points->mid;
+}
+
+Sym FactExtractorVisitor::orderInitializerTree(const clang::Expr *init,
+                                               Sym previous) {
+    if (init == nullptr) {
+        return previous;
+    }
+    const clang::Expr *stripped = init->IgnoreParenImpCasts();
+    if (const auto *designated =
+            clang::dyn_cast<clang::DesignatedInitExpr>(stripped)) {
+        return orderInitializerTree(designated->getInit(), previous);
+    }
+    if (const auto *list = clang::dyn_cast<clang::InitListExpr>(stripped)) {
+        const clang::InitListExpr *form = list;
+        if (const clang::InitListExpr *semantic = list->getSemanticForm()) {
+            form = semantic;
+        }
+        Sym current = previous;
+        for (const clang::Expr *element : form->inits()) {
+            current = orderInitializerTree(element, current);
+        }
+        return current;
+    }
+    return orderChildExpr(init, previous);
+}
+
+void FactExtractorVisitor::orderExpr(const clang::Expr *expr) {
+    if (expr == nullptr) {
+        return;
+    }
+    if (!ordered_exprs.insert(expr).second) {
+        return;
+    }
+    const Points *points_ptr = lookupPoints(expr);
+    if (points_ptr == nullptr) {
+        for (const clang::Stmt *child : expr->children()) {
+            if (const auto *child_expr = clang::dyn_cast<clang::Expr>(child)) {
+                orderExpr(child_expr);
+            }
+        }
+        return;
+    }
+    const Points &points = *points_ptr;
+
+    const auto chain =
+        [&](std::initializer_list<const clang::Expr *> children) {
+            Sym current = points.start;
+            for (const clang::Expr *child : children) {
+                current = orderChildExpr(child, current);
+            }
+            addEval(current, points.mid);
+        };
+
+    if (const auto *binary = clang::dyn_cast<clang::BinaryOperator>(expr)) {
+        if (binary->getOpcode() == clang::BO_LAnd ||
+            binary->getOpcode() == clang::BO_LOr) {
+            const Sym after_lhs =
+                orderChildExpr(binary->getLHS(), points.start);
+            addEval(after_lhs, points.mid);
+            const Sym after_rhs = orderChildExpr(binary->getRHS(), after_lhs);
+            addEval(after_rhs, points.mid);
+            return;
+        }
+        chain({binary->getLHS(), binary->getRHS()});
+        return;
+    }
+    if (const auto *call = clang::dyn_cast<clang::CallExpr>(expr)) {
+        Sym current = orderChildExpr(call->getCallee(), points.start);
+        for (const clang::Expr *arg : call->arguments()) {
+            current = orderChildExpr(arg, current);
+        }
+        addEval(current, points.mid);
+        return;
+    }
+    if (const auto *member = clang::dyn_cast<clang::MemberExpr>(expr)) {
+        chain({member->getBase()});
+        return;
+    }
+    if (const auto *subscript =
+            clang::dyn_cast<clang::ArraySubscriptExpr>(expr)) {
+        chain({subscript->getBase(), subscript->getIdx()});
+        return;
+    }
+    if (const auto *unary = clang::dyn_cast<clang::UnaryOperator>(expr)) {
+        chain({unary->getSubExpr()});
+        return;
+    }
+    if (const auto *cast = clang::dyn_cast<clang::CastExpr>(expr)) {
+        chain({cast->getSubExpr()});
+        return;
+    }
+    if (const auto *conditional =
+            clang::dyn_cast<clang::ConditionalOperator>(expr)) {
+        const Sym after_cond =
+            orderChildExpr(conditional->getCond(), points.start);
+        const Sym yes_last =
+            orderChildExpr(conditional->getTrueExpr(), after_cond);
+        const Sym no_last =
+            orderChildExpr(conditional->getFalseExpr(), after_cond);
+        addEval(yes_last, points.mid);
+        addEval(no_last, points.mid);
+        return;
+    }
+    if (const auto *conditional =
+            clang::dyn_cast<clang::BinaryConditionalOperator>(expr)) {
+        const Sym after_cond =
+            orderChildExpr(conditional->getCond(), points.start);
+        addEval(after_cond, points.mid);
+        const Sym no_last =
+            orderChildExpr(conditional->getFalseExpr(), after_cond);
+        addEval(no_last, points.mid);
+        return;
+    }
+    if (const auto *list = clang::dyn_cast<clang::InitListExpr>(expr)) {
+        const clang::InitListExpr *form = list;
+        if (const clang::InitListExpr *semantic = list->getSemanticForm()) {
+            form = semantic;
+        }
+        Sym current = points.start;
+        for (const clang::Expr *element : form->inits()) {
+            current = orderInitializerTree(element, current);
+        }
+        addEval(current, points.mid);
+        return;
+    }
+    if (const auto *literal =
+            clang::dyn_cast<clang::CompoundLiteralExpr>(expr)) {
+        const Sym last =
+            orderInitializerTree(literal->getInitializer(), points.start);
+        addEval(last, points.mid);
+        return;
+    }
+    if (const auto *selection =
+            clang::dyn_cast<clang::GenericSelectionExpr>(expr)) {
+        chain({selection->getResultExpr()});
+        return;
+    }
+    if (const auto *paren = clang::dyn_cast<clang::ParenExpr>(expr)) {
+        chain({paren->getSubExpr()});
+        return;
+    }
+    if (const auto *constant = clang::dyn_cast<clang::ConstantExpr>(expr)) {
+        chain({constant->getSubExpr()});
+        return;
+    }
+    if (const auto *trait =
+            clang::dyn_cast<clang::UnaryExprOrTypeTraitExpr>(expr)) {
+        if (!trait->isArgumentType()) {
+            chain({trait->getArgumentExpr()});
+            return;
+        }
+    }
+    chain({});
+}
+
+void FactExtractorVisitor::orderStmt(const clang::Stmt *stmt) {
+    if (stmt == nullptr) {
+        return;
+    }
+    if (const auto *decl_stmt = clang::dyn_cast<clang::DeclStmt>(stmt)) {
+        for (const clang::Decl *decl : decl_stmt->decls()) {
+            const auto *vd = clang::dyn_cast<clang::VarDecl>(decl);
+            if (vd == nullptr || !vd->hasInit()) {
+                continue;
+            }
+            const auto found = declarator_pts.find(vd);
+            if (found == declarator_pts.end()) {
+                continue;
+            }
+            const Points &points = found->second;
+            const Sym last = orderInitializerTree(vd->getInit(), points.start);
+            addEval(last, points.mid);
+        }
+        return;
+    }
+    if (const auto *ret = clang::dyn_cast<clang::ReturnStmt>(stmt)) {
+        if (const clang::Expr *value = ret->getRetValue()) {
+            const Points *points = lookupPoints(ret);
+            if (points == nullptr) {
+                orderExpr(value);
+            } else {
+                const Sym last = orderInitializerTree(value, points->start);
+                addEval(last, points->mid);
+            }
+        }
+        return;
+    }
+    if (const auto *expr = clang::dyn_cast<clang::Expr>(stmt)) {
+        orderExpr(expr);
+        return;
+    }
+    for (const clang::Stmt *child : stmt->children()) {
+        orderStmt(child);
+    }
+}
+
+void FactExtractorVisitor::emitEvalOrder(const clang::FunctionDecl *fd) {
+    ordered_exprs.clear();
+    orderStmt(fd->getBody());
 }
 
 void FactExtractorVisitor::fail(Sym point, std::string_view reason) {
@@ -2431,7 +2755,7 @@ Sym FactExtractorVisitor::decodeExpr(const clang::Expr *expr,
         if (const auto *vd = clang::dyn_cast<VarDecl>(decl)) {
             const Sym place = placeForVar(vd);
             value = freshValue("read");
-            emitLoad(points.start, place, value);
+            emitLoad(points.mid, place, value);
         } else if (const auto *fd = clang::dyn_cast<FunctionDecl>(decl)) {
             value = freshValue("function");
             facts.value_addr.push_back({value, functionSym(fd), points.start});
@@ -2447,7 +2771,7 @@ Sym FactExtractorVisitor::decodeExpr(const clang::Expr *expr,
         const Sym place = placeOfExpr(member);
         value = place >= 0 ? freshValue("read") : unknownValue(points.mid);
         if (place >= 0) {
-            emitLoad(points.start, place, value);
+            emitLoad(points.mid, place, value);
         }
         if (member->isArrow()) {
             emitOperand(value, points.start, member->getBase(), 0);
@@ -2459,7 +2783,7 @@ Sym FactExtractorVisitor::decodeExpr(const clang::Expr *expr,
         const Sym place = placeOfExpr(subscript);
         value = place >= 0 ? freshValue("read") : unknownValue(points.mid);
         if (place >= 0) {
-            emitLoad(points.start, place, value);
+            emitLoad(points.mid, place, value);
         }
         emitOperand(value, points.start, subscript->getBase(), 0);
         emitOperand(value, points.start, subscript->getIdx(), 1);
@@ -2497,7 +2821,7 @@ Sym FactExtractorVisitor::decodeExpr(const clang::Expr *expr,
             const Sym place = placeOfExpr(unary);
             value = place >= 0 ? freshValue("read") : unknownValue(points.mid);
             if (place >= 0) {
-                emitLoad(points.start, place, value);
+                emitLoad(points.mid, place, value);
             }
             emitOperand(value, points.start, unary->getSubExpr(), 0);
         } else if (unary->isIncrementDecrementOp()) {
@@ -2534,11 +2858,16 @@ Sym FactExtractorVisitor::decodeExpr(const clang::Expr *expr,
         if (binary->isAssignmentOp()) {
             const clang::Expr *lhs = binary->getLHS();
             const Sym place = placeOfExpr(lhs);
+            evaluateLvalue(lhs);
             if (opcode == clang::BO_Assign) {
                 const Sym rhs = valueOfExpr(binary->getRHS());
                 value = rhs;
                 if (place >= 0) {
-                    emitStore(points.mid, place, rhs);
+                    const Sym result = freshValue("assign-result");
+                    facts.assign_value.push_back(
+                        {result, points.mid, place, rhs});
+                    emitStore(points.mid, place, result);
+                    value = result;
                 }
                 linkChild(lhs, points.start);
                 emitOperand(value, points.start, binary->getRHS(), 1);
@@ -2656,7 +2985,7 @@ Sym FactExtractorVisitor::decodeExpr(const clang::Expr *expr,
                 const Sym place = placeOfExpr(sub);
                 value = place >= 0 ? freshValue("copy") : valueOfExpr(sub);
                 if (place >= 0) {
-                    emitLoad(points.start, place, value);
+                    emitLoad(points.mid, place, value);
                 }
             } else {
                 value = valueOfExpr(sub);
