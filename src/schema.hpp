@@ -141,6 +141,10 @@
     X(mut_borrow_place, 1)                                                     \
     X(shared_loan, 2)                                                          \
     X(mutable_loan, 2)                                                         \
+    X(use_shared, 2)                                                           \
+    X(use_mutable, 2)                                                          \
+    X(demand_shared, 2)                                                        \
+    X(demand_mutable, 2)                                                       \
     X(return_borrow, 1)                                                        \
     X(operand_within, 2)                                                       \
     X(seq_point, 3)                                                            \

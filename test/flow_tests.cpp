@@ -596,3 +596,45 @@ TEST(FlowAccess, StoreThroughBorrowOfLiveObjectIsAccepted) {
                "  *m = 1;"
                "}");
 }
+
+TEST(FlowLoanLiveness, MutationAfterLastUseIsAccepted) {
+    expectSafe("void f(void) {"
+               "  int x = 0;"
+               "  int *MUT_BORROW m = &x;"
+               "  *m = 1;"
+               "  x = 2;"
+               "}");
+}
+
+TEST(FlowLoanLiveness, MutationWithLaterUseIsRejected) {
+    expectRejected("void f(void) {"
+                   "  int x = 0;"
+                   "  int *MUT_BORROW m = &x;"
+                   "  *m = 1;"
+                   "  x = 2;"
+                   "  int v = *m;"
+                   "  (void)v;"
+                   "}",
+                   "err_mut_conflict");
+}
+
+TEST(FlowLoanLiveness, ReadThenMutationIsAccepted) {
+    expectSafe("void f(void) {"
+               "  int x = 0;"
+               "  int *BORROW b = &x;"
+               "  int v = *b;"
+               "  x = 1;"
+               "  (void)v;"
+               "}");
+}
+
+TEST(FlowLoanLiveness, OwnerMoveAfterLastBorrowUseIsAccepted) {
+    expectSafe("void f(void) {"
+               "  int x = 0;"
+               "  int *OWNER p = &x;"
+               "  int *BORROW b = p;"
+               "  (void)b;"
+               "  int *OWNER q = p;"
+               "  (void)q;"
+               "}");
+}
