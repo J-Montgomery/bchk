@@ -310,14 +310,26 @@ void buildErrorRules(Database &db, Interner &interner) {
     DL_RULE(db.query, (Child, Base, Point, Origin),
             db.place_overlap(Origin, Child) <= db.place_deref(Child, Base),
             db.slot_alias(Point, Base, Origin));
-    DL_RULE(db.query, (First, Second, Child),
+    DL_RULE(db.query, (Place),
+            db.place_within(Place, Place) <= db.known_place(Place));
+    DL_RULE(db.query, (Child, Parent),
+            db.place_within(Child, Parent) <= db.place_contains(Child, Parent));
+    DL_RULE(db.query, (First, Second, Base, FirstField, SecondField),
+            db.union_view(First, Second) <=
+                db.place_field(First, Base, FirstField),
+            db.place_field(Second, Base, SecondField),
+            db.union_place(Base),
+            df::datalog::where<First, Second>(points_differ));
+    DL_RULE(db.query, (First, Second, FirstView, SecondView),
             db.place_overlap(First, Second) <=
-                db.place_contains(First, Child),
-            db.place_overlap(Child, Second));
-    DL_RULE(db.query, (First, Second, Child),
-            db.place_overlap(First, Second) <=
-                db.place_contains(Second, Child),
-            db.place_overlap(First, Child));
+                db.place_within(First, FirstView),
+            db.place_within(Second, SecondView),
+            db.union_view(FirstView, SecondView));
+    DL_RULE(db.query, (First, Second, FirstView, SecondView),
+            db.place_overlap(Second, First) <=
+                db.place_within(First, FirstView),
+            db.place_within(Second, SecondView),
+            db.union_view(FirstView, SecondView));
     DL_RULE(db.query, (First, Second, Base, FirstField, SecondField),
             db.place_overlap(First, Second) <=
                 db.place_field(First, Base, FirstField),
@@ -330,6 +342,16 @@ void buildErrorRules(Database &db, Interner &interner) {
             db.place_field(Second, Base, SecondField),
             db.union_place(Base),
             df::datalog::where<FirstField, SecondField>(roles_differ));
+    DL_RULE(db.query, (First, Second, Base, FirstIndex, SecondIndex),
+            db.place_overlap(First, Second) <=
+                db.place_index(First, Base, FirstIndex),
+            db.place_index(Second, Base, SecondIndex),
+            df::datalog::where<FirstIndex>(is_dynamic_index));
+    DL_RULE(db.query, (First, Second, Base, FirstIndex, SecondIndex),
+            db.place_overlap(Second, First) <=
+                db.place_index(First, Base, FirstIndex),
+            db.place_index(Second, Base, SecondIndex),
+            df::datalog::where<SecondIndex>(is_dynamic_index));
 
     DL_RULE(db.query, (Value, Parent, Index),
             db.operand_within(Value, Parent) <=

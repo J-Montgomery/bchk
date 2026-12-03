@@ -158,7 +158,9 @@
     X(access_at, 2)                                                            \
     X(place_overlap, 2)                                                        \
     X(deref_base, 2)                                                           \
-    X(union_place, 1)
+    X(union_place, 1)                                                          \
+    X(union_view, 2)                                                           \
+    X(place_within, 2)
 
 #define BCHK_ERR_RELATIONS(X)                                                  \
     X(err_unverified, 2)                                                       \

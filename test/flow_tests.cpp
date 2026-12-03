@@ -850,3 +850,24 @@ TEST(FlowInstance, ReassignedSlotIsNotStale) {
                "  }"
                "}");
 }
+
+TEST(FlowLoanIndex, DynamicIndexOverlapsConstantLoan) {
+    expectRejected("void f(int i) {"
+                   "  int a[4] = {0};"
+                   "  int *BORROW p = &a[1];"
+                   "  a[i] = 1;"
+                   "  int v = *p;"
+                   "  (void)v;"
+                   "}",
+                   "err_mutated_borrow");
+}
+
+TEST(FlowLoanIndex, DistinctConstantIndexesAreDisjoint) {
+    expectSafe("void f(void) {"
+               "  int a[4] = {0};"
+               "  int *BORROW p = &a[1];"
+               "  a[2] = 1;"
+               "  int v = *p;"
+               "  (void)v;"
+               "}");
+}
