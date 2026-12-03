@@ -12,6 +12,7 @@ namespace bchk {
 void buildErrorRules(Database &db, Interner &interner) {
     const Sym level0 = interner.intern("level:0");
     const Sym system = interner.intern("system");
+    const Sym summary_layer = interner.intern("summary");
     const Sym internal = interner.intern("internal");
     const Sym thread = interner.intern("thread");
     const Sym pointer_kind = interner.intern("pointer");
@@ -45,6 +46,12 @@ void buildErrorRules(Database &db, Interner &interner) {
 
     auto is_outer_level = [level0](Sym level) { return level == level0; };
     auto is_user_provenance = [system](Sym prov) { return prov != system; };
+    auto is_not_summary_provenance = [summary_layer](Sym prov) {
+        return prov != summary_layer;
+    };
+    auto is_user_summary_layer = [summary_layer](Sym layer) {
+        return layer == summary_layer;
+    };
     auto is_internal_linkage = [internal](Sym linkage) {
         return linkage == internal;
     };
@@ -163,6 +170,9 @@ void buildErrorRules(Database &db, Interner &interner) {
     DL_RULE(db.query, (Entity, Prov),
             db.user_decl(Entity) <= db.decl_provenance(Entity, Prov),
             df::datalog::where<Prov>(is_user_provenance));
+    DL_RULE(db.query, (Entity, Prov),
+            db.checked_decl(Entity) <= db.decl_provenance(Entity, Prov),
+            df::datalog::where<Prov>(is_not_summary_provenance));
     DL_RULE(db.query, (Entity, Form),
             db.role_required(Entity) <= db.decl_form(Entity, Form),
             db.user_decl(Entity), df::datalog::where<Form>(is_role_form));
@@ -1493,6 +1503,12 @@ void buildErrorRules(Database &db, Interner &interner) {
             db.err_summary_conflict(Point, Name) <=
                 db.fn_summary(Fn, Point, Source), db.fn_defined(Fn),
             !db.fn_trust(Fn), db.decl_name(Fn, Name));
+    DL_RULE(db.query, (Fn, Point, Source, Layer, Name),
+            db.err_summary_unbound(Point, Name) <=
+                db.fn_summary(Fn, Point, Source),
+            db.fn_summary_layer(Fn, Layer),
+            df::datalog::where<Layer>(is_user_summary_layer),
+            !db.checked_decl(Fn), db.decl_name(Fn, Name));
 
     DL_RULE(db.query, (Point, Base, Name),
             db.err_effect_unknown(Point, Name) <= db.store_base(Point, Base),

@@ -20,5 +20,6 @@ ExtractedFactSet generateFacts(clang::tooling::ClangTool &tool);
 void generateSummaryFacts(ExtractedFactSet &result,
                           const std::string &directory,
                           const std::vector<std::string> &paths,
-                          const std::vector<std::string> &args);
+                          const std::vector<std::string> &args,
+                          const std::string &layer = "summary");
 } // namespace bchk

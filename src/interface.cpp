@@ -192,6 +192,12 @@ static std::string format_err_summary_conflict(const std::array<Sym, 2> &args,
                        in.lookup(args[1]));
 }
 
+static std::string format_err_summary_unbound(const std::array<Sym, 2> &args,
+                                              const Interner &in) {
+    return std::format("summary entry binds no checked declaration: {}",
+                       in.lookup(args[1]));
+}
+
 static std::string format_err_out_occupied(const std::array<Sym, 2> &args,
                                            const Interner &in) {
     return std::format("output slot is not empty: {}", in.lookup(args[1]));
@@ -385,7 +391,8 @@ ExtractedFactSet generateFacts(clang::tooling::ClangTool &tool) {
 void generateSummaryFacts(ExtractedFactSet &result,
                           const std::string &directory,
                           const std::vector<std::string> &paths,
-                          const std::vector<std::string> &args) {
+                          const std::vector<std::string> &args,
+                          const std::string &layer) {
     if (paths.empty()) {
         return;
     }
@@ -397,7 +404,7 @@ void generateSummaryFacts(ExtractedFactSet &result,
         clang::tooling::ArgumentInsertPosition::BEGIN));
 
     FactExtractorFactory factory(result.interner, result.facts,
-                                 result.point_loc, true);
+                                 result.point_loc, true, layer);
     const int status = tool.run(&factory);
     if (status != 0) {
         const Sym point = result.interner.freshen("point:summary-failure");

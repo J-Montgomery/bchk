@@ -178,6 +178,35 @@ TEST(SummaryInput, SummaryRoleMismatchIsRejected) {
     EXPECT_TRUE(relationPresent(report, "err_contract_mismatch"));
 }
 
+TEST(SummaryInput, UnboundEntryIsRejected) {
+    const Report report = analyzeWithSummary(
+        "void f(void) {}", "void missing(int *BORROW p);", "unbound");
+    EXPECT_FALSE(report.verified);
+    EXPECT_TRUE(relationPresent(report, "err_summary_unbound"));
+}
+
+TEST(SummaryInput, SummaryMayAddAnEffect) {
+    const Report report = analyzeWithSummary(
+        "int g; int h;"
+        "void ext(int *BORROW p);"
+        "void f(void) { int *BORROW r = &h; ext(&g); int v = *r; (void)v; }",
+        "extern int h;"
+        "GLOBALS(writes(h)) void ext(int *BORROW p);",
+        "addeffect");
+    EXPECT_FALSE(report.verified);
+    EXPECT_TRUE(relationPresent(report, "err_mut_conflict"));
+}
+
+TEST(SummaryInput, SummaryCannotDropAnEffect) {
+    const Report report = analyzeWithSummary(
+        "int g;"
+        "GLOBALS(writes(g)) void ext(int *BORROW p);"
+        "void f(void) { int *BORROW r = &g; ext(&g); int v = *r; (void)v; }",
+        "extern int g; void ext(int *BORROW p);", "dropeffect");
+    EXPECT_FALSE(report.verified);
+    EXPECT_TRUE(relationPresent(report, "err_mut_conflict"));
+}
+
 TEST(Trust, InlineAssemblyIsAcceptedWithTrust) {
     expectSafe("void f(void) TRUST { __asm__ volatile(\"nop\"); }");
 }

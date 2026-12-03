@@ -16,6 +16,7 @@
     X(fn_decl, 3)                                                              \
     X(fn_defined, 1)                                                           \
     X(fn_summary, 3)                                                           \
+    X(fn_summary_layer, 2)                                                     \
     X(fn_trust, 1)                                                             \
     X(fn_entry, 2)                                                             \
     X(fn_exit, 2)                                                              \
@@ -116,6 +117,7 @@
     X(role_conflict, 2)                                                        \
     X(role_required, 1)                                                        \
     X(user_decl, 1)                                                            \
+    X(checked_decl, 1)                                                         \
     X(contains_pointer, 1)                                                     \
     X(banned_type, 1)                                                          \
     X(needs_contract, 1)                                                       \
@@ -254,6 +256,7 @@
     X(err_contract_retain, 2)                                                  \
     X(err_contract_conflict, 2)                                                \
     X(err_summary_conflict, 2)                                                 \
+    X(err_summary_unbound, 2)                                                  \
     X(err_out_occupied, 2)                                                     \
     X(err_out_slot, 2)                                                         \
     X(err_effect_uncovered, 2)                                                 \

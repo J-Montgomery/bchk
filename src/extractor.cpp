@@ -193,9 +193,11 @@ class FactExtractorVisitor
   public:
     FactExtractorVisitor(clang::ASTContext &context, Interner &interner,
                          Facts &facts, PointSourceMap &point_loc, int tu_id,
-                         bool summary)
+                         bool summary,
+                         std::string summary_layer = "summary")
         : context(context), interner(interner), facts(facts),
-          point_loc(point_loc), tu_id(tu_id), summary(summary) {}
+          point_loc(point_loc), tu_id(tu_id), summary(summary),
+          summary_layer(std::move(summary_layer)) {}
 
     bool VisitFunctionDecl(FunctionDecl *fd);
     bool VisitVarDecl(VarDecl *vd);
@@ -322,6 +324,7 @@ class FactExtractorVisitor
     PointSourceMap &point_loc;
     int tu_id;
     bool summary;
+    const std::string summary_layer;
 
     std::string current_fn;
     Sym current_fn_sym = -1;
@@ -572,6 +575,8 @@ void FactExtractorVisitor::handleFunction(const FunctionDecl *fd) {
         const std::string file =
             context.getSourceManager().getFilename(fd->getLocation()).str();
         facts.fn_summary.push_back({fn, point, interner.intern(file)});
+        facts.fn_summary_layer.push_back(
+            {fn, interner.intern(summary_layer)});
     }
     if (fd->isNoReturn()) {
         facts.fn_noreturn.push_back({fn});
@@ -3887,18 +3892,20 @@ class FactExtractorConsumer final : public clang::ASTConsumer {
     PointSourceMap &point_loc;
     int tu_id;
     bool summary;
+    std::string summary_layer;
 
   public:
     FactExtractorConsumer(Interner &interner, Facts &facts,
-                          PointSourceMap &point_loc, int tu_id, bool summary)
+                          PointSourceMap &point_loc, int tu_id, bool summary,
+                          std::string summary_layer = "summary")
         : interner(interner), facts(facts), point_loc(point_loc), tu_id(tu_id),
-          summary(summary) {}
+          summary(summary), summary_layer(std::move(summary_layer)) {}
 
     void Initialize(clang::ASTContext &ctx) override { context = &ctx; }
 
     void HandleTranslationUnit(clang::ASTContext &ctx) override {
         FactExtractorVisitor visitor(ctx, interner, facts, point_loc, tu_id,
-                                     summary);
+                                     summary, summary_layer);
         visitor.TraverseDecl(ctx.getTranslationUnitDecl());
         visitor.finish();
     }
@@ -3910,23 +3917,26 @@ class FactExtractorAction final : public clang::ASTFrontendAction {
     PointSourceMap &point_loc;
     int tu_id;
     bool summary;
+    std::string summary_layer;
 
   public:
     FactExtractorAction(Interner &interner, Facts &facts,
-                        PointSourceMap &point_loc, int tu_id, bool summary)
+                        PointSourceMap &point_loc, int tu_id, bool summary,
+                        std::string summary_layer = "summary")
         : interner(interner), facts(facts), point_loc(point_loc), tu_id(tu_id),
-          summary(summary) {}
+          summary(summary), summary_layer(std::move(summary_layer)) {}
 
     std::unique_ptr<clang::ASTConsumer>
     CreateASTConsumer(clang::CompilerInstance &, llvm::StringRef) override {
         return std::make_unique<FactExtractorConsumer>(
-            interner, facts, point_loc, tu_id, summary);
+            interner, facts, point_loc, tu_id, summary, summary_layer);
     }
 };
 
 std::unique_ptr<clang::FrontendAction> FactExtractorFactory::create() {
     return std::make_unique<FactExtractorAction>(interner, facts, point_loc,
-                                                 ++next_tu, summary);
+                                                 ++next_tu, summary,
+                                                 summary_layer);
 }
 
 }
