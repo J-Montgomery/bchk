@@ -42,6 +42,7 @@
     X(call_noreturn, 1)                                                        \
     X(call_arg, 3)                                                             \
     X(call_arg_place, 3)                                                       \
+    X(call_arg_nonaddress, 2)                                                  \
     X(call_store_place, 3)                                                     \
     X(indirect_call, 2)                                                        \
     X(event_bind, 3)                                                           \
@@ -124,6 +125,8 @@
     X(owner_place, 1)                                                          \
     X(owner_param, 1)                                                          \
     X(contract_slot, 2)                                                        \
+    X(null_value, 1)                                                           \
+    X(slot_has_value, 2)                                                       \
     X(strong_at, 2)                                                            \
     X(live_before, 2)                                                          \
     X(live_after, 2)                                                           \
@@ -217,4 +220,6 @@
     X(err_contract_retain, 2)                                                  \
     X(err_contract_conflict, 2)                                                \
     X(err_summary_conflict, 2)                                                 \
+    X(err_out_occupied, 2)                                                     \
+    X(err_out_slot, 2)                                                         \
     X(err_unbound_ptr, 2)

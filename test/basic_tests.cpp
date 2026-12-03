@@ -240,6 +240,43 @@ TEST(Assumptions, AssumeInitIsRecorded) {
     EXPECT_EQ(report.assumptions[0], "assumed initialization: p");
 }
 
+TEST(OutputSlots, EmptySlotIsAccepted) {
+    expectSafe("void make(int *OWNER *MUT_BORROW out) OUT(out);"
+               "void f(void) { int *OWNER p = 0; make(&p); }");
+}
+
+TEST(OutputSlots, UninitializedSlotIsAccepted) {
+    expectSafe("void make(int *OWNER *MUT_BORROW out) OUT(out);"
+               "void f(void) { int *OWNER p; make(&p); }");
+}
+
+TEST(OutputSlots, LiveOwnerIsRejected) {
+    expectRejected("int *OWNER make_owner(void);"
+                   "void make(int *OWNER *MUT_BORROW out) OUT(out);"
+                   "void f(void) { int *OWNER p = make_owner(); make(&p); }",
+                   "err_out_occupied");
+}
+
+TEST(OutputSlots, IndirectSlotIsRejected) {
+    expectRejected("void make(int *OWNER *MUT_BORROW out) OUT(out);"
+                   "void f(int *OWNER *MUT_BORROW out) { make(out); }",
+                   "err_out_slot");
+}
+
+TEST(OutputSlots, InitClauseInitializesSlot) {
+    expectSafe("void make(int *OWNER *MUT_BORROW out) OUT(out) INIT(out);"
+               "void f(void) { int *OWNER p; make(&p);"
+               " int v = (p != 0); (void)v; }");
+}
+
+TEST(OutputSlots, MayInitKeepsUninitializedAlternative) {
+    expectRejected(
+        "void maybe(int *OWNER *MUT_BORROW out) MAY_INIT(out);"
+        "void f(void) { int *OWNER p; maybe(&p);"
+        " int v = (p != 0); (void)v; }",
+        "err_use_after_move");
+}
+
 TEST(BannedDecl, ThreadStorageIsRejected) {
     expectCases({
         {"_Thread_local int @;", {"err_banned_decl"}},

@@ -192,6 +192,17 @@ static std::string format_err_summary_conflict(const std::array<Sym, 2> &args,
                        in.lookup(args[1]));
 }
 
+static std::string format_err_out_occupied(const std::array<Sym, 2> &args,
+                                           const Interner &in) {
+    return std::format("output slot is not empty: {}", in.lookup(args[1]));
+}
+
+static std::string format_err_out_slot(const std::array<Sym, 2> &args,
+                                       const Interner &in) {
+    return std::format("output slot cannot be identified for {}",
+                       in.lookup(args[1]));
+}
+
 static std::string format_err_unbound_ptr(const std::array<Sym, 2> &args,
                                           const Interner &in) {
     return std::format("unbound ptr: {}", in.lookup(args[1]));

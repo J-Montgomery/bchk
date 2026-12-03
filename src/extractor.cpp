@@ -3098,15 +3098,20 @@ Sym FactExtractorVisitor::decodeExpr(const clang::Expr *expr,
             facts.operand.push_back({invocation, arg_value, index});
             const clang::Expr *stripped = arg->IgnoreParenImpCasts();
             Sym arg_place = placeOfExpr(arg);
+            bool address_of = false;
             if (const auto *address =
                     clang::dyn_cast<clang::UnaryOperator>(stripped);
                 address != nullptr &&
                 address->getOpcode() == clang::UO_AddrOf) {
+                address_of = true;
                 arg_place = placeOfExpr(address->getSubExpr());
                 if (arg_place >= 0) {
                     facts.call_store_place.push_back(
                         {invocation, index, arg_place});
                 }
+            }
+            if (!address_of) {
+                facts.call_arg_nonaddress.push_back({invocation, index});
             }
             if (arg_place >= 0) {
                 facts.call_arg_place.push_back({invocation, index, arg_place});
