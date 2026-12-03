@@ -1130,6 +1130,28 @@ void buildErrorRules(Database &db, Interner &interner) {
                 db.fn_lifetime_bound(Fn, Source, Declared),
             db.place_within(Target, Declared));
 
+    DL_RULE(db.query, (Fn, Source, Target, TargetPlace),
+            db.retain_edge(Fn, Source, Target) <=
+                db.effective_bound(Fn, Source, Target),
+                db.fn_param(Fn, Target, TargetPlace),
+                db.mutable_param(TargetPlace));
+    DL_RULE(db.query, (Fn, Source, Target),
+            db.retain_path(Fn, Source, Target) <=
+                db.retain_edge(Fn, Source, Target));
+    DL_RULE(db.query, (Fn, Source, Middle, Target),
+            db.retain_path(Fn, Source, Target) <=
+                db.retain_path(Fn, Source, Middle),
+                db.retain_edge(Fn, Middle, Target));
+    DL_RULE(db.query, (Fn, First, Second),
+            db.retain_cycle(Fn) <=
+                db.retain_edge(Fn, First, Second),
+                db.retain_path(Fn, Second, First),
+                df::datalog::where<First, Second>(points_differ));
+    DL_RULE(db.query, (Fn, Point, Name),
+            db.err_bound_cycle(Point, Name) <=
+                db.retain_cycle(Fn), db.decl_point(Fn, Point),
+                db.decl_name(Fn, Name));
+
     DL_RULE(db.query, (Fn, Point, Value, Origin, Root),
             db.inferred_return(Fn, Root) <=
                 db.event_return(Fn, Point, Value),

@@ -446,6 +446,53 @@ TEST(CallBounds, BorrowedResultNeedsASource) {
                "void f(void) { int *BORROW r = cur(); (void)r; }");
 }
 
+TEST(LoanCycles, MutualBoundsAreRejected) {
+    expectRejected("struct N { struct N *MUT_BORROW peer; };"
+                   "void link(struct N *MUT_BORROW a LIFETIME_BOUND(b),"
+                   " struct N *MUT_BORROW b LIFETIME_BOUND(a));"
+                   "void f(void) { struct N p = {0}, q = {0};"
+                   " link(&p, &q); p.peer = 0; }",
+                   "err_bound_cycle");
+}
+
+TEST(LoanCycles, InferredMutualBoundsAreRejected) {
+    expectRejected("struct N { struct N *MUT_BORROW peer; };"
+                   "void link(struct N *MUT_BORROW a,"
+                   " struct N *MUT_BORROW b) {"
+                   " a->peer = b; b->peer = a; }",
+                   "err_bound_cycle");
+}
+
+TEST(LoanCycles, ComposedBoundsAreRejected) {
+    expectRejected("struct N { struct N *MUT_BORROW peer; };"
+                   "void put(struct N *MUT_BORROW dst,"
+                   " struct N *MUT_BORROW src LIFETIME_BOUND(dst));"
+                   "void composed(struct N *MUT_BORROW a,"
+                   " struct N *MUT_BORROW b) { put(a, b); put(b, a); }",
+                   "err_bound_cycle");
+}
+
+TEST(LoanCycles, ThreeParameterCycleIsRejected) {
+    expectRejected("struct N { struct N *MUT_BORROW peer; };"
+                   "void link(struct N *MUT_BORROW a LIFETIME_BOUND(b),"
+                   " struct N *MUT_BORROW b LIFETIME_BOUND(c),"
+                   " struct N *MUT_BORROW c LIFETIME_BOUND(a));",
+                   "err_bound_cycle");
+}
+
+TEST(LoanCycles, OneWayBoundIsAccepted) {
+    expectSafe("struct N { struct N *MUT_BORROW peer; };"
+               "void push(struct N *MUT_BORROW v,"
+               " struct N *MUT_BORROW item LIFETIME_BOUND(v));");
+    expectSafe("void set(int *MUT_BORROW a,"
+               " int *MUT_BORROW b LIFETIME_BOUND(a),"
+               " int *MUT_BORROW c LIFETIME_BOUND(a));");
+}
+
+TEST(LoanCycles, SelfBoundIsNotACycle) {
+    expectSafe("void self(int *MUT_BORROW a LIFETIME_BOUND(a));");
+}
+
 TEST(GlobalEffects, MovedGlobalOwnerMustBeRestored) {
     expectRejected("int *OWNER g;"
                    "void f(void) { int *OWNER p = g; (void)p; }",

@@ -241,6 +241,9 @@
     X(effective_bound, 3)                                                      \
     X(has_declared_bound, 1)                                                   \
     X(bound_covered, 3)                                                        \
+    X(retain_edge, 3)                                                          \
+    X(retain_path, 3)                                                          \
+    X(retain_cycle, 1)                                                         \
     X(inferred_return, 2)                                                      \
     X(has_escape, 2)                                                           \
     X(reborrow_value, 1)                                                       \
@@ -296,6 +299,7 @@
     X(err_effect_unknown, 2)                                                   \
     X(err_effect_conflict, 2)                                                  \
     X(err_bound_uncovered, 2)                                                  \
+    X(err_bound_cycle, 2)                                                      \
     X(err_byte_copy, 2)                                                        \
     X(err_call_type, 2)                                                        \
     X(err_unbound_ptr, 2)

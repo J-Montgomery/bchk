@@ -267,6 +267,12 @@ static std::string format_err_call_type(const std::array<Sym, 2> &args,
         in.lookup(args[1]));
 }
 
+static std::string format_err_bound_cycle(const std::array<Sym, 2> &args,
+                                          const Interner &in) {
+    return std::format("lifetime bounds form a retention cycle: {}",
+                       in.lookup(args[1]));
+}
+
 static std::string format_err_unbound_ptr(const std::array<Sym, 2> &args,
                                           const Interner &in) {
     return std::format("unbound ptr: {}", in.lookup(args[1]));
