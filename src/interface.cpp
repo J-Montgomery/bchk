@@ -235,6 +235,13 @@ static std::string format_err_effect_unknown(const std::array<Sym, 2> &args,
                        in.lookup(args[1]));
 }
 
+static std::string format_err_effect_conflict(const std::array<Sym, 2> &args,
+                                              const Interner &in) {
+    return std::format(
+        "global pointer effect conflicts with a path through it: {}",
+        in.lookup(args[1]));
+}
+
 static std::string format_err_bound_uncovered(const std::array<Sym, 2> &args,
                                               const Interner &in) {
     return std::format(

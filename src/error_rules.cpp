@@ -1017,6 +1017,16 @@ void buildErrorRules(Database &db, Interner &interner) {
             db.inferred_write(Fn, Place) <=
                 db.point_fn(Point, Fn), db.event_store(Point, Place, Value),
             db.place_within(Place, Root), db.global_var(Root));
+    DL_RULE(db.query, (Point, Fn, Place, Value, Base),
+            db.inferred_read(Fn, Place) <=
+                db.point_fn(Point, Fn), db.event_load(Point, Place, Value),
+            db.deref_base(Place, Base), db.global_var(Base),
+            db.pointer_slot(Base));
+    DL_RULE(db.query, (Point, Fn, Place, Value, Base),
+            db.inferred_write(Fn, Place) <=
+                db.point_fn(Point, Fn), db.event_store(Point, Place, Value),
+            db.deref_base(Place, Base), db.global_var(Base),
+            db.pointer_slot(Base));
     DL_RULE(db.query, (Point, Fn, Place, Value, Base, Origin, Root),
             db.inferred_read(Fn, Origin) <=
                 db.point_fn(Point, Fn), db.event_load(Point, Place, Value),
@@ -1056,6 +1066,18 @@ void buildErrorRules(Database &db, Interner &interner) {
             db.effective_return(Fn, Place) <= db.declared_return(Fn, Place));
     DL_RULE(db.query, (Fn, Place),
             db.effective_return(Fn, Place) <= db.inferred_return(Fn, Place));
+    DL_RULE(db.query, (Fn, Place),
+            db.fn_effect(Fn, Place) <= db.effective_read(Fn, Place));
+    DL_RULE(db.query, (Fn, Place),
+            db.fn_effect(Fn, Place) <= db.effective_write(Fn, Place));
+    DL_RULE(db.query, (Fn, Place),
+            db.fn_effect(Fn, Place) <= db.effective_drop(Fn, Place));
+    DL_RULE(db.query, (Fn, Place),
+            db.fn_effect(Fn, Place) <= db.effective_return(Fn, Place));
+    DL_RULE(db.query, (Fn, Place),
+            db.fn_kill(Fn, Place) <= db.effective_write(Fn, Place));
+    DL_RULE(db.query, (Fn, Place),
+            db.fn_kill(Fn, Place) <= db.effective_drop(Fn, Place));
     DL_RULE(db.query, (Fn, Source, Target),
             db.return_has_source(Fn) <=
                 db.effective_bound(Fn, Source, Target),
@@ -1158,6 +1180,9 @@ void buildErrorRules(Database &db, Interner &interner) {
     DL_RULE(db.query, (Point, Base),
             db.base_known(Point, Base) <= db.store_base(Point, Base),
             db.caller_slot(Point, Base));
+    DL_RULE(db.query, (Point, Base),
+            db.base_known(Point, Base) <= db.store_base(Point, Base),
+            db.global_var(Base), db.pointer_slot(Base));
 
     DL_RULE(db.query, (Call, Fn, Start, Mid, Place),
             db.call_read(Mid, Place) <=
@@ -1560,6 +1585,12 @@ void buildErrorRules(Database &db, Interner &interner) {
             db.has_declared_bound(Fn),
             !db.bound_covered(Fn, Source, Target),
             db.decl_point(Fn, Point), db.decl_name(Fn, Name));
+    DL_RULE(db.query, (Fn, G, P, D, Point, Name),
+            db.err_effect_conflict(Point, Name) <=
+                db.fn_kill(Fn, G), db.global_var(G), db.pointer_slot(G),
+            db.fn_effect(Fn, P), db.place_deref(D, G),
+            db.place_within(P, D), db.decl_point(Fn, Point),
+            db.decl_name(Fn, Name));
 
     DL_RULE(db.query, (Fn, Index, Place, Deref, Point, Name),
             db.err_init_missing(Point, Name) <=

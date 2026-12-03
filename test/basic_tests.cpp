@@ -502,9 +502,34 @@ TEST(Inference, CallerWritesNeedNoGlobalEffect) {
 TEST(Inference, UnknownWriteOriginIsRejected) {
     expectRejected("void f(void) { int *MUT_BORROW p; *p = 1; }",
                    "err_effect_unknown");
-    expectRejected("int *MUT_BORROW gp;"
-                   "GLOBALS(writes(gp)) void f(void) { *gp = 1; }",
-                   "err_effect_unknown");
+}
+
+TEST(GlobalEffects, ArrowPathEffectsBind) {
+    expectSafe("struct S { int x; int y; };"
+               "struct S *MUT_BORROW g_ptr;"
+               "GLOBALS(writes(g_ptr->x)) void setx(void)"
+               " { g_ptr->x = 1; }");
+}
+
+TEST(GlobalEffects, DisjointArrowPathsDoNotConflict) {
+    expectSafe("struct S { int x; int y; };"
+               "struct S *MUT_BORROW g_ptr;"
+               "GLOBALS(writes(g_ptr->x)) void setx(void);"
+               "void f(void) { int *MUT_BORROW py = &g_ptr->y;"
+               " setx(); *py = 2; }");
+    expectRejected("struct S { int x; int y; };"
+                   "struct S *MUT_BORROW g_ptr;"
+                   "GLOBALS(writes(g_ptr->x)) void setx(void);"
+                   "void f(void) { int *MUT_BORROW px = &g_ptr->x;"
+                   " setx(); *px = 2; }",
+                   "err_mut_conflict");
+}
+
+TEST(GlobalEffects, KillAndPathConflict) {
+    expectRejected("struct S { int x; };"
+                   "struct S *MUT_BORROW g_ptr;"
+                   "GLOBALS(writes(g_ptr->x), writes(g_ptr)) void bad(void);",
+                   "err_effect_conflict");
 }
 
 TEST(Inference, ReturnBoundsAreInferred) {

@@ -144,6 +144,8 @@
     X(effective_write, 2)                                                      \
     X(effective_drop, 2)                                                       \
     X(effective_return, 2)                                                     \
+    X(fn_effect, 2)                                                            \
+    X(fn_kill, 2)                                                              \
     X(return_has_source, 1)                                                    \
     X(has_declared_effect, 1)                                                  \
     X(effect_covered_read, 2)                                                  \
@@ -264,5 +266,6 @@
     X(err_global_poststate, 2)                                                 \
     X(err_effect_uncovered, 2)                                                 \
     X(err_effect_unknown, 2)                                                   \
+    X(err_effect_conflict, 2)                                                  \
     X(err_bound_uncovered, 2)                                                  \
     X(err_unbound_ptr, 2)

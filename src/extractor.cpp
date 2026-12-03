@@ -3526,6 +3526,23 @@ void FactExtractorVisitor::parseGlobals(const PendingAnnotation &entry) {
         if (place >= 0) {
             facts.fn_global_effect.push_back(
                 {fn, interner.intern(kind), place});
+            const std::string trimmed = trim(path);
+            if (trimmed.find("->") != std::string::npos) {
+                std::size_t end = 0;
+                while (end < trimmed.size() &&
+                       (std::isalnum(
+                            static_cast<unsigned char>(trimmed[end])) != 0 ||
+                        trimmed[end] == '_' ||
+                        static_cast<unsigned char>(trimmed[end]) >= 0x80)) {
+                    ++end;
+                }
+                const Sym root =
+                    resolveGlobalPath(entry, trimmed.substr(0, end));
+                if (root >= 0) {
+                    facts.fn_global_effect.push_back(
+                        {fn, interner.intern("reads"), root});
+                }
+            }
         }
     }
 }
