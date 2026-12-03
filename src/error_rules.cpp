@@ -424,6 +424,10 @@ void buildErrorRules(Database &db, Interner &interner) {
             db.owner_param(Param) <= db.role_resolved(Param, Level, Role),
             df::datalog::where<Level>(is_outer_level),
             df::datalog::where<Role>(is_owner_role));
+    DL_RULE(db.query, (Param, Level, Role),
+            db.mutable_param(Param) <= db.role_resolved(Param, Level, Role),
+            df::datalog::where<Level>(is_outer_level),
+            df::datalog::where<Role>(is_mutable_role));
     DL_RULE(db.query, (Value, Point, Place),
             db.owner_consumer(Value, Point) <=
                 db.event_bind(Point, Place, Value),
@@ -440,6 +444,37 @@ void buildErrorRules(Database &db, Interner &interner) {
             db.owner_consumer(Value, Point) <=
                 db.event_return(Fn, Point, Value),
             db.fn_return_entity(Fn, Ret), db.owner_param(Ret));
+    DL_RULE(db.query, (Value, Point, Place),
+            db.consumed_mutable(Value) <= db.event_bind(Point, Place, Value),
+            db.mut_borrow_place(Place));
+    DL_RULE(db.query, (Value, Point, Place),
+            db.consumed_mutable(Value) <= db.event_store(Point, Place, Value),
+            db.mut_borrow_place(Place));
+    DL_RULE(db.query, (Value, Call, Index, Fn, Point, Param),
+            db.consumed_mutable(Value) <= db.call_arg(Call, Index, Value),
+            db.fn_call(Call, Fn, Point), db.fn_param(Fn, Index, Param),
+            db.mutable_param(Param));
+    DL_RULE(db.query, (Value, Fn, Point, Ret),
+            db.consumed_mutable(Value) <=
+                db.event_return(Fn, Point, Value),
+            db.fn_return_entity(Fn, Ret), db.mutable_param(Ret));
+    DL_RULE(db.query, (Value, Point, Place),
+            db.mutable_consumer(Value, Point) <=
+                db.event_bind(Point, Place, Value),
+            db.mut_borrow_place(Place));
+    DL_RULE(db.query, (Value, Point, Place),
+            db.mutable_consumer(Value, Point) <=
+                db.event_store(Point, Place, Value),
+            db.mut_borrow_place(Place));
+    DL_RULE(db.query, (Value, Point, Call, Index, Fn, Param),
+            db.mutable_consumer(Value, Point) <=
+                db.call_arg(Call, Index, Value),
+            db.fn_call(Call, Fn, Point), db.fn_param(Fn, Index, Param),
+            db.mutable_param(Param));
+    DL_RULE(db.query, (Value, Point, Fn, Ret),
+            db.mutable_consumer(Value, Point) <=
+                db.event_return(Fn, Point, Value),
+            db.fn_return_entity(Fn, Ret), db.mutable_param(Ret));
     DL_RULE(db.query, (Point, Place, Value),
             db.move_source(Point, Place) <=
                 db.loaded_owner(Point, Place, Value),
@@ -448,6 +483,15 @@ void buildErrorRules(Database &db, Interner &interner) {
             db.move_source(Point, Place) <=
                 db.assign_value(Result, Point, Place, Value),
             db.owner_consumer(Result, Other), db.owner_place(Place),
+            df::datalog::where<Point, Other>(points_differ));
+    DL_RULE(db.query, (Point, Place, Value),
+            db.move_source(Point, Place) <=
+                db.event_load(Point, Place, Value),
+            db.consumed_mutable(Value), db.mut_borrow_place(Place));
+    DL_RULE(db.query, (Point, Place, Result, Value, Other),
+            db.move_source(Point, Place) <=
+                db.assign_value(Result, Point, Place, Value),
+            db.mutable_consumer(Result, Other), db.mut_borrow_place(Place),
             df::datalog::where<Point, Other>(points_differ));
     DL_RULE(db.query, (Point, Place),
             db.moved_after(Point, Place) <= db.move_source(Point, Place));
@@ -554,11 +598,13 @@ void buildErrorRules(Database &db, Interner &interner) {
             db.mutable_loan(Point, Origin), db.slot_name(Origin, Name));
     DL_RULE(db.query, (Point, Slot, Before, Origin, Name),
             db.err_borrow_moved(Point, Name) <= db.move_source(Point, Slot),
-            db.flow_edge(Before, Point), db.slot_alias(Before, Slot, Origin),
+            db.owner_place(Slot), db.flow_edge(Before, Point),
+            db.slot_alias(Before, Slot, Origin),
             db.shared_loan(Before, Origin), db.slot_name(Slot, Name));
     DL_RULE(db.query, (Point, Slot, Before, Origin, Name),
             db.err_borrow_moved(Point, Name) <= db.move_source(Point, Slot),
-            db.flow_edge(Before, Point), db.slot_alias(Before, Slot, Origin),
+            db.owner_place(Slot), db.flow_edge(Before, Point),
+            db.slot_alias(Before, Slot, Origin),
             db.mutable_loan(Before, Origin), db.slot_name(Slot, Name));
 
     DL_RULE(db.query, (Point, Slot, Value, Origin, Name),

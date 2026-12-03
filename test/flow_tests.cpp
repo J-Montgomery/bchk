@@ -448,3 +448,96 @@ TEST(FlowSequencing, SequencePointHidesConflict) {
                "  (void)y;"
                "}");
 }
+
+TEST(FlowAggregate, CopyMovesOwnerSubobjects) {
+    expectRejected("struct S { int *OWNER p; int *BORROW q; int n; };"
+                   "void f(void) {"
+                   "  int x = 0;"
+                   "  struct S a = { &x, &x, 0 };"
+                   "  struct S b = a;"
+                   "  int *BORROW r = a.p;"
+                   "  (void)b;"
+                   "  (void)r;"
+                   "}",
+                   "err_use_after_move");
+}
+
+TEST(FlowAggregate, CopyKeepsNonOwnerFieldsReadable) {
+    expectSafe("struct S { int *OWNER p; int *BORROW q; int n; };"
+               "void f(void) {"
+               "  int x = 0;"
+               "  int y = 0;"
+               "  struct S a = { &x, &y, 1 };"
+               "  struct S b = a;"
+               "  int k = a.n;"
+               "  int *BORROW r = a.q;"
+               "  (void)b;"
+               "  (void)k;"
+               "  (void)r;"
+               "}");
+}
+
+TEST(FlowAggregate, AssignmentCopiesSubobjects) {
+    expectRejected("struct S { int *OWNER p; int *BORROW q; };"
+                   "void f(void) {"
+                   "  int x = 0;"
+                   "  struct S a = { &x, &x };"
+                   "  struct S b;"
+                   "  b = a;"
+                   "  int *BORROW r = a.p;"
+                   "  (void)b;"
+                   "  (void)r;"
+                   "}",
+                   "err_use_after_move");
+}
+
+TEST(FlowAggregate, FieldCopyCarriesOnlyThatField) {
+    expectSafe("struct In { int *BORROW r; };"
+               "struct S { int *BORROW q; struct In in; };"
+               "void f(struct S *MUT_BORROW s, struct S *MUT_BORROW t) {"
+               "  int *BORROW x = s->q;"
+               "  t->in = s->in;"
+               "  (void)x;"
+               "}");
+}
+
+TEST(FlowAggregate, MixedRoleCopyMovesMutableBorrow) {
+    expectSafe("struct M { int *BORROW q; int *MUT_BORROW m; };"
+               "void f(void) {"
+               "  int x = 0;"
+               "  int y = 0;"
+               "  struct M a = { &x, &y };"
+               "  struct M b = a;"
+               "  *b.m = 1;"
+               "  int *BORROW r = a.q;"
+               "  (void)b;"
+               "  (void)r;"
+               "}");
+}
+
+TEST(FlowAggregate, SelfAssignmentIsAccepted) {
+    expectSafe("struct S { int *BORROW p; };"
+               "void f(void) {"
+               "  int x = 0;"
+               "  struct S s = { &x };"
+               "  s = s;"
+               "  int *BORROW q = s.p;"
+               "  (void)q;"
+               "}");
+}
+
+TEST(FlowAggregate, StoreAfterCopyReplacesLoan) {
+    expectSafe("struct P { int *BORROW a; int *BORROW b; };"
+               "int g;"
+               "void f(void) {"
+               "  struct P s;"
+               "  {"
+               "    int x = 0;"
+               "    struct P t = { &x, &g };"
+               "    s = t;"
+               "    s.a = &g;"
+               "  }"
+               "  int v = *s.a;"
+               "  (void)v;"
+               "}");
+}

@@ -223,6 +223,8 @@ class FactExtractorVisitor
     void emitInitializer(Sym place, clang::QualType type,
                          const clang::Expr *init, Sym point, bool is_static);
     void emitZeroInitializer(Sym place, clang::QualType type, Sym point);
+    void emitAggregateTransfer(Sym destination, Sym source, clang::QualType type,
+                               Sym point, bool bind);
     void emitVlaSizeEvents(clang::QualType type, Sym point);
     void emitEvalOrder(const clang::FunctionDecl *fd);
     void orderStmt(const clang::Stmt *stmt);
@@ -2179,6 +2181,10 @@ void FactExtractorVisitor::emitInitializer(Sym place, clang::QualType type,
     if ((canonical->isRecordType() || canonical->isArrayType()) &&
         value_expr->isLValue()) {
         const Sym source = placeOfExpr(value_expr);
+        if (source >= 0 && typeContainsPointer(canonical)) {
+            emitAggregateTransfer(place, source, type, point, true);
+            return;
+        }
         if (source >= 0) {
             const Sym value = freshValue("copy");
             facts.event_load.push_back({point, source, value});
@@ -2250,6 +2256,70 @@ void FactExtractorVisitor::emitZeroInitializer(Sym place, clang::QualType type,
     }
     if (const auto *complex = canonical->getAs<clang::ComplexType>()) {
         emitZeroInitializer(place, complex->getElementType(), point);
+    }
+}
+
+void FactExtractorVisitor::emitAggregateTransfer(Sym destination, Sym source,
+                                                 clang::QualType type,
+                                                 Sym point, bool bind) {
+    if (destination < 0 || source < 0 || type.isNull()) {
+        return;
+    }
+    const clang::QualType canonical = type.getCanonicalType();
+    if (canonical->isPointerType() || canonical->isNullPtrType()) {
+        const Sym value = freshValue("copy");
+        emitLoad(point, source, value);
+        if (destination != source) {
+            if (bind) {
+                emitBind(point, destination, value);
+            } else {
+                emitStore(point, destination, value);
+            }
+        }
+        return;
+    }
+    if (const auto *array =
+            clang::dyn_cast<clang::ArrayType>(canonical.getTypePtr())) {
+        const clang::QualType element_type = array->getElementType();
+        if (!typeContainsPointer(element_type)) {
+            return;
+        }
+        if (const auto *fixed =
+                clang::dyn_cast<clang::ConstantArrayType>(array);
+            fixed != nullptr && fixed->getSize().getZExtValue() <= 256) {
+            const uint64_t total = fixed->getSize().getZExtValue();
+            for (uint64_t i = 0; i < total; ++i) {
+                const std::string index = std::to_string(i);
+                emitAggregateTransfer(
+                    indexPlace(destination, index, element_type),
+                    indexPlace(source, index, element_type), element_type,
+                    point, bind);
+            }
+            return;
+        }
+        emitAggregateTransfer(indexPlace(destination, "*", element_type),
+                              indexPlace(source, "*", element_type), element_type,
+                              point, bind);
+        return;
+    }
+    if (const auto *record = canonical->getAs<clang::RecordType>()) {
+        const clang::RecordDecl *definition =
+            record->getDecl()->getDefinition();
+        if (definition == nullptr || definition->isUnion()) {
+            return;
+        }
+        for (const clang::FieldDecl *field : definition->fields()) {
+            if (typeContainsPointer(field->getType())) {
+                emitAggregateTransfer(fieldPlace(destination, field),
+                                      fieldPlace(source, field),
+                                      field->getType(), point, bind);
+            }
+        }
+        return;
+    }
+    if (const auto *atomic = canonical->getAs<clang::AtomicType>()) {
+        emitAggregateTransfer(destination, source, atomic->getValueType(), point,
+                              bind);
     }
 }
 
@@ -2862,6 +2932,14 @@ Sym FactExtractorVisitor::decodeExpr(const clang::Expr *expr,
             if (opcode == clang::BO_Assign) {
                 const Sym rhs = valueOfExpr(binary->getRHS());
                 value = rhs;
+                if (place >= 0 && binary->getType()->isRecordType() &&
+                    typeContainsPointer(binary->getType())) {
+                    const Sym source = placeOfExpr(binary->getRHS());
+                    if (source >= 0) {
+                        emitAggregateTransfer(place, source, binary->getType(),
+                                              points.mid, false);
+                    }
+                }
                 if (place >= 0) {
                     const Sym result = freshValue("assign-result");
                     facts.assign_value.push_back(

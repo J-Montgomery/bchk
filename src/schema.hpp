@@ -127,6 +127,9 @@
     X(slot_name, 2)                                                            \
     X(loaded_owner, 3)                                                         \
     X(consumed_owner, 1)                                                       \
+    X(mutable_param, 1)                                                        \
+    X(consumed_mutable, 1)                                                     \
+    X(mutable_consumer, 2)                                                     \
     X(owner_consumer, 2)                                                       \
     X(move_source, 2)                                                          \
     X(uninit_value, 1)                                                         \
