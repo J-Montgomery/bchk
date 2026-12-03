@@ -99,6 +99,7 @@ struct Error {
 struct Report {
     bool verified;
     std::vector<Error> errors;
+    std::vector<std::string> assumptions;
 };
 
 void loadRelations(Database &db, Facts facts);

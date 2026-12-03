@@ -212,6 +212,34 @@ TEST(Trust, SummaryMayBindTrustedDefinition) {
     EXPECT_TRUE(report.errors.empty());
 }
 
+TEST(Assumptions, TrustedBodyIsRecorded) {
+    const Report report =
+        expectSafe("void f(void) TRUST { __asm__ volatile(\"nop\"); }");
+    ASSERT_EQ(report.assumptions.size(), 1U);
+    EXPECT_EQ(report.assumptions[0], "trusted body: f");
+}
+
+TEST(Assumptions, SummaryFileIsRecorded) {
+    const Report report = analyzeWithSummary(
+        "void ext(int *BORROW p); void g(void) { int x = 0; ext(&x); }",
+        "void ext(int *BORROW p);", "assumption");
+    EXPECT_TRUE(report.verified);
+    bool found = false;
+    for (const std::string &assumption : report.assumptions) {
+        if (assumption.starts_with("summary file: ")) {
+            found = true;
+        }
+    }
+    EXPECT_TRUE(found);
+}
+
+TEST(Assumptions, AssumeInitIsRecorded) {
+    const Report report = expectSafe(
+        "void f(void) { int *BORROW p ASSUME_INIT; int v = *p; (void)v; }");
+    ASSERT_EQ(report.assumptions.size(), 1U);
+    EXPECT_EQ(report.assumptions[0], "assumed initialization: p");
+}
+
 TEST(BannedDecl, ThreadStorageIsRejected) {
     expectCases({
         {"_Thread_local int @;", {"err_banned_decl"}},

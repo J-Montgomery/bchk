@@ -257,6 +257,22 @@ Report collectReport(const Database &db, const Interner &interner,
     Report report{};
     report.verified = true;
 
+    for (const auto &row : db.fn_trust.peek()) {
+        report.assumptions.push_back(
+            std::format("trusted body: {}", interner.lookup(row[0])));
+    }
+    std::unordered_set<std::string> summary_sources;
+    for (const auto &row : db.fn_summary.peek()) {
+        const std::string source(interner.lookup(row[2]));
+        if (summary_sources.insert(source).second) {
+            report.assumptions.push_back("summary file: " + source);
+        }
+    }
+    for (const auto &row : db.assume_init.peek()) {
+        report.assumptions.push_back(std::format(
+            "assumed initialization: {}", interner.lookup(row[0])));
+    }
+
 #define COLLECT_NAMED_ERR(name)                                                \
     {                                                                          \
         constexpr bool is_unverified = std::string(#name) == "err_unverified"; \

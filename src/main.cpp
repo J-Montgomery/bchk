@@ -204,6 +204,9 @@ int main(int argc, const char **argv) {
     if (!quiet) {
         if (report.verified) {
             llvm::outs() << "verified\n";
+            for (const std::string &assumption : report.assumptions) {
+                llvm::outs() << "assumption: " << assumption << "\n";
+            }
         } else {
             llvm::errs() << "verification failed\n";
         }
