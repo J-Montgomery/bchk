@@ -210,6 +210,19 @@ static std::string format_err_effect_uncovered(const std::array<Sym, 2> &args,
         in.lookup(args[1]));
 }
 
+static std::string format_err_effect_unknown(const std::array<Sym, 2> &args,
+                                             const Interner &in) {
+    return std::format("write target has no known origin: {}",
+                       in.lookup(args[1]));
+}
+
+static std::string format_err_bound_uncovered(const std::array<Sym, 2> &args,
+                                              const Interner &in) {
+    return std::format(
+        "inferred lifetime bound is not covered by the declaration: {}",
+        in.lookup(args[1]));
+}
+
 static std::string format_err_unbound_ptr(const std::array<Sym, 2> &args,
                                           const Interner &in) {
     return std::format("unbound ptr: {}", in.lookup(args[1]));

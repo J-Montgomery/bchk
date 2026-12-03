@@ -421,6 +421,52 @@ TEST(Inference, CalleeEffectsPropagate) {
                    "err_effect_uncovered");
 }
 
+TEST(Inference, CallerWritesNeedNoGlobalEffect) {
+    expectSafe("void f(int *MUT_BORROW p) { *p = 1; }");
+    expectSafe("void f(int *MUT_BORROW p) { int *MUT_BORROW q = p; *q = 1; }");
+    expectSafe("struct S { int x; };"
+               "void f(struct S *MUT_BORROW s) { s->x = 1; }");
+}
+
+TEST(Inference, UnknownWriteOriginIsRejected) {
+    expectRejected("void f(void) { int *MUT_BORROW p; *p = 1; }",
+                   "err_effect_unknown");
+    expectRejected("int *MUT_BORROW gp;"
+                   "GLOBALS(writes(gp)) void f(void) { *gp = 1; }",
+                   "err_effect_unknown");
+}
+
+TEST(Inference, ReturnBoundsAreInferred) {
+    expectRejected("int *BORROW id(int *BORROW p) { return p; }"
+                   "void f(void) { int *BORROW r = 0;"
+                   " { int x = 0; r = id(&x); } int v = *r; (void)v; }",
+                   "err_uaf");
+}
+
+TEST(Inference, DeclaredBoundMustCoverInferred) {
+    expectRejected("int *BORROW pick(int *BORROW p,"
+                   " int *BORROW q LIFETIME_BOUND(return)) { return p; }",
+                   "err_bound_uncovered");
+    expectSafe("int *BORROW pick(int *BORROW p,"
+               " int *BORROW q LIFETIME_BOUND(return)) { return q; }");
+}
+
+TEST(Inference, ReturnedGlobalLoansAreInferred) {
+    expectRejected("int counter;"
+                   "int *BORROW cur(void) { return &counter; }"
+                   "GLOBALS(drops(counter)) void reset(void);"
+                   "void f(void) { int *BORROW b = cur(); reset();"
+                   " int v = *b; (void)v; }",
+                   "err_mut_conflict");
+}
+
+TEST(Inference, DeclaredReturnMustCoverInferred) {
+    expectRejected("int counter; int other;"
+                   "GLOBALS(reads(other)) int *BORROW get(void)"
+                   " { return &counter; }",
+                   "err_effect_uncovered");
+}
+
 TEST(BannedDecl, ThreadStorageIsRejected) {
     expectCases({
         {"_Thread_local int @;", {"err_banned_decl"}},

@@ -734,10 +734,53 @@ void buildErrorRules(Database &db, Interner &interner) {
             db.value_origin_of(Value, Origin) <=
                 db.event_load(Load, Source, Value),
             db.slot_alias(Load, Source, Origin));
+    DL_RULE(db.query, (Load, Slot, Out, From, Value, Origin),
+            db.value_origin_of(Out, Origin) <=
+                db.event_load(Load, Slot, Out), db.flow_edge(From, Load),
+            db.slot_holds(From, Slot, Value), db.strong_at(Load, Slot),
+            db.value_origin_of(Value, Origin));
     DL_RULE(db.query, (Result, Point, Place, Rhs, Origin),
             db.value_origin_of(Result, Origin) <=
                 db.assign_value(Result, Point, Place, Rhs),
             db.value_origin_of(Rhs, Origin));
+
+    DL_RULE(db.query, (Point, Param, Value, Fn, Index),
+            db.value_from_param(Value, Param) <=
+                db.event_load(Point, Param, Value),
+            db.fn_param(Fn, Index, Param));
+    DL_RULE(db.query, (Result, Point, Place, Rhs, Param),
+            db.value_from_param(Result, Param) <=
+                db.assign_value(Result, Point, Place, Rhs),
+            db.value_from_param(Rhs, Param));
+    DL_RULE(db.query, (Value, Source, Kind, Type, Param),
+            db.value_from_param(Value, Param) <=
+                db.value_cast(Value, Source, Kind, Type),
+            db.value_from_param(Source, Param));
+    DL_RULE(db.query, (Value, Cond, Yes, No, Param),
+            db.value_from_param(Value, Param) <=
+                db.value_select(Value, Cond, Yes, No),
+            db.value_from_param(Yes, Param));
+    DL_RULE(db.query, (Value, Cond, Yes, No, Param),
+            db.value_from_param(Value, Param) <=
+                db.value_select(Value, Cond, Yes, No),
+            db.value_from_param(No, Param));
+    DL_RULE(db.query, (Value, Left, Right, Param),
+            db.value_from_param(Value, Param) <=
+                db.value_arith(Value, Left, Right),
+            db.value_from_param(Left, Param));
+    DL_RULE(db.query, (Value, Left, Right, Param),
+            db.value_from_param(Value, Param) <=
+                db.value_arith(Value, Left, Right),
+            db.value_from_param(Right, Param));
+    DL_RULE(db.query, (Result, Call, Callee, Start, Index, Arg, Param, Ret,
+                      Level, Role),
+            db.value_from_param(Result, Param) <=
+                db.value_call(Result, Call), db.fn_call(Call, Callee, Start),
+            db.call_arg(Call, Index, Arg), db.value_from_param(Arg, Param),
+            db.fn_return_entity(Callee, Ret),
+            db.role_resolved(Ret, Level, Role),
+            df::datalog::where<Level>(is_outer_level),
+            df::datalog::where<Role>(is_borrow_role));
     DL_RULE(db.query, (Value, Left, Right),
             db.interior_value(Value) <= db.value_arith(Value, Left, Right));
     DL_RULE(db.query, (Value, Place, Point, Base, Field),
@@ -834,7 +877,7 @@ void buildErrorRules(Database &db, Interner &interner) {
                       SourceValue, Origin, Place),
             db.slot_alias(Mid, Place, Origin) <=
                 db.fn_call(Call, Fn, Start), db.value_point(Call, Mid),
-            db.fn_lifetime_bound(Fn, SourceIndex, TargetIndex),
+            db.effective_bound(Fn, SourceIndex, TargetIndex),
             db.call_arg(Call, SourceIndex, SourceValue),
             db.value_origin_of(SourceValue, Origin),
             db.call_store_place(Call, TargetIndex, Place));
@@ -842,18 +885,90 @@ void buildErrorRules(Database &db, Interner &interner) {
                       Origin),
             db.slot_alias(Mid, Target, Origin) <=
                 db.fn_call(Call, Fn, Start), db.value_point(Call, Mid),
-            db.fn_lifetime_bound(Fn, SourceIndex, Target),
+            db.effective_bound(Fn, SourceIndex, Target),
             db.call_arg(Call, SourceIndex, SourceValue),
             db.value_origin_of(SourceValue, Origin), db.global_var(Target));
     DL_RULE(db.query, (Call, Fn, Start, SourceIndex, Target, SourceValue,
                       Origin, Result),
             db.value_origin_of(Result, Origin) <=
                 db.fn_call(Call, Fn, Start),
-            db.fn_lifetime_bound(Fn, SourceIndex, Target),
+            db.effective_bound(Fn, SourceIndex, Target),
             db.call_arg(Call, SourceIndex, SourceValue),
             db.value_origin_of(SourceValue, Origin),
             db.value_call(Result, Call),
             df::datalog::where<Target>(is_return_target));
+
+    DL_RULE(db.query, (Fn, Point, Value, Param, SourceIndex, Ret, Target),
+            db.inferred_bound(Fn, SourceIndex, Target) <=
+                db.event_return(Fn, Point, Value),
+            db.value_from_param(Value, Param),
+            db.fn_param(Fn, SourceIndex, Param),
+            db.fn_return_entity(Fn, Ret), db.decl_name(Ret, Target),
+            df::datalog::where<Target>(is_return_target));
+    DL_RULE(db.query, (Point, Place, Value, Param, Fn, SourceIndex, Base,
+                      TargetIndex),
+            db.inferred_bound(Fn, SourceIndex, TargetIndex) <=
+                db.event_store(Point, Place, Value),
+            db.value_from_param(Value, Param),
+            db.fn_param(Fn, SourceIndex, Param),
+            db.deref_base(Place, Base),
+            db.fn_param(Fn, TargetIndex, Base),
+            df::datalog::where<SourceIndex, TargetIndex>(points_differ));
+    DL_RULE(db.query, (Point, Place, Value, Param, Fn, SourceIndex, Root),
+            db.inferred_bound(Fn, SourceIndex, Root) <=
+                db.event_store(Point, Place, Value),
+            db.value_from_param(Value, Param),
+            db.fn_param(Fn, SourceIndex, Param),
+            db.place_within(Place, Root), db.global_var(Root));
+    DL_RULE(db.query, (Start, Fn, Call, Callee, CalleeSource, CalleeTarget,
+                      Arg, Param, SourceIndex, TargetValue, Point,
+                      TargetPlace, TargetIndex),
+            db.inferred_bound(Fn, SourceIndex, TargetIndex) <=
+                db.point_fn(Start, Fn), db.fn_call(Call, Callee, Start),
+            db.effective_bound(Callee, CalleeSource, CalleeTarget),
+            db.call_arg(Call, CalleeSource, Arg),
+            db.value_from_param(Arg, Param),
+            db.fn_param(Fn, SourceIndex, Param),
+            db.call_arg(Call, CalleeTarget, TargetValue),
+            db.event_load(Point, TargetPlace, TargetValue),
+            db.fn_param(Fn, TargetIndex, TargetPlace),
+            df::datalog::where<SourceIndex, TargetIndex>(points_differ));
+    DL_RULE(db.query, (Start, Fn, Call, Callee, CalleeSource, CalleeTarget,
+                      Arg, Param, SourceIndex, TargetValue, Root),
+            db.inferred_bound(Fn, SourceIndex, Root) <=
+                db.point_fn(Start, Fn), db.fn_call(Call, Callee, Start),
+            db.effective_bound(Callee, CalleeSource, CalleeTarget),
+            db.call_arg(Call, CalleeSource, Arg),
+            db.value_from_param(Arg, Param),
+            db.fn_param(Fn, SourceIndex, Param),
+            db.call_arg(Call, CalleeTarget, TargetValue),
+            db.value_origin_of(TargetValue, Root), db.global_var(Root));
+    DL_RULE(db.query, (Fn, Source, Target),
+            db.effective_bound(Fn, Source, Target) <=
+                db.fn_lifetime_bound(Fn, Source, Target));
+    DL_RULE(db.query, (Fn, Source, Target),
+            db.effective_bound(Fn, Source, Target) <=
+                db.inferred_bound(Fn, Source, Target));
+    DL_RULE(db.query, (Fn, Source, Target),
+            db.has_declared_bound(Fn) <=
+                db.fn_lifetime_bound(Fn, Source, Target));
+    DL_RULE(db.query, (Fn, Source, Target),
+            db.bound_covered(Fn, Source, Target) <=
+                db.fn_lifetime_bound(Fn, Source, Target));
+    DL_RULE(db.query, (Fn, Source, Target, Declared),
+            db.bound_covered(Fn, Source, Target) <=
+                db.fn_lifetime_bound(Fn, Source, Declared),
+            db.place_within(Target, Declared));
+
+    DL_RULE(db.query, (Fn, Point, Value, Origin, Root),
+            db.inferred_return(Fn, Root) <=
+                db.event_return(Fn, Point, Value),
+            db.value_origin_of(Value, Origin),
+            db.place_within(Origin, Root), db.global_var(Root));
+    DL_RULE(db.query, (Start, Fn, Call, Callee, Place),
+            db.inferred_return(Fn, Place) <=
+                db.point_fn(Start, Fn), db.fn_call(Call, Callee, Start),
+            db.effective_return(Callee, Place));
     DL_RULE(db.query, (Fn, Kind, Place),
             db.declared_read(Fn, Place) <=
                 db.fn_global_effect(Fn, Kind, Place),
@@ -916,6 +1031,8 @@ void buildErrorRules(Database &db, Interner &interner) {
             db.effective_drop(Fn, Place) <= db.inferred_drop(Fn, Place));
     DL_RULE(db.query, (Fn, Place),
             db.effective_return(Fn, Place) <= db.declared_return(Fn, Place));
+    DL_RULE(db.query, (Fn, Place),
+            db.effective_return(Fn, Place) <= db.inferred_return(Fn, Place));
 
     DL_RULE(db.query, (Fn, Place),
             db.has_declared_effect(Fn) <= db.declared_read(Fn, Place));
@@ -950,6 +1067,68 @@ void buildErrorRules(Database &db, Interner &interner) {
             db.effect_covered_drop(Fn, Place) <=
                 db.declared_drop(Fn, Declared),
             db.place_within(Place, Declared));
+    DL_RULE(db.query, (Fn, Place, Declared),
+            db.effect_covered_return(Fn, Place) <=
+                db.declared_return(Fn, Declared),
+            db.place_within(Place, Declared));
+
+    DL_RULE(db.query, (Fn, Index, Place),
+            db.caller_place(Place) <= db.fn_param(Fn, Index, Place));
+    DL_RULE(db.query, (Child, Base),
+            db.caller_place(Child) <= db.place_deref(Child, Base),
+            db.caller_place(Base));
+    DL_RULE(db.query, (Child, Base, Field),
+            db.caller_place(Child) <= db.place_field(Child, Base, Field),
+            db.caller_place(Base));
+    DL_RULE(db.query, (Child, Base, Index),
+            db.caller_place(Child) <= db.place_index(Child, Base, Index),
+            db.caller_place(Base));
+
+    DL_RULE(db.query, (Point, Place, Value),
+            db.caller_value(Value) <= db.event_load(Point, Place, Value),
+            db.caller_place(Place));
+    DL_RULE(db.query, (Result, Point, Place, Rhs),
+            db.caller_value(Result) <=
+                db.assign_value(Result, Point, Place, Rhs),
+            db.caller_value(Rhs));
+    DL_RULE(db.query, (Value, Source, Kind, Type),
+            db.caller_value(Value) <= db.value_cast(Value, Source, Kind, Type),
+            db.caller_value(Source));
+    DL_RULE(db.query, (Value, Cond, Yes, No),
+            db.caller_value(Value) <= db.value_select(Value, Cond, Yes, No),
+            db.caller_value(Yes));
+    DL_RULE(db.query, (Value, Cond, Yes, No),
+            db.caller_value(Value) <= db.value_select(Value, Cond, Yes, No),
+            db.caller_value(No));
+    DL_RULE(db.query, (Value, Left, Right),
+            db.caller_value(Value) <= db.value_arith(Value, Left, Right),
+            db.caller_value(Left));
+    DL_RULE(db.query, (Value, Left, Right),
+            db.caller_value(Value) <= db.value_arith(Value, Left, Right),
+            db.caller_value(Right));
+    DL_RULE(db.query, (Value, Place, Point),
+            db.caller_value(Value) <= db.value_decay(Value, Place, Point),
+            db.caller_place(Place));
+
+    DL_RULE(db.query, (Point, Slot, Value),
+            db.caller_slot(Point, Slot) <= db.slot_holds(Point, Slot, Value),
+            db.caller_value(Value));
+
+    DL_RULE(db.query, (Point, Fn, Place, Value, Base),
+            db.store_base(Point, Base) <= db.point_fn(Point, Fn),
+            db.event_store(Point, Place, Value), db.deref_base(Place, Base));
+    DL_RULE(db.query, (Point, Base, Origin),
+            db.base_known(Point, Base) <= db.store_base(Point, Base),
+            db.slot_alias(Point, Base, Origin));
+    DL_RULE(db.query, (Point, Base, Origin),
+            db.base_known(Point, Base) <= db.store_base(Point, Base),
+            db.value_origin_of(Base, Origin));
+    DL_RULE(db.query, (Point, Base),
+            db.base_known(Point, Base) <= db.store_base(Point, Base),
+            db.caller_place(Base));
+    DL_RULE(db.query, (Point, Base),
+            db.base_known(Point, Base) <= db.store_base(Point, Base),
+            db.caller_slot(Point, Base));
 
     DL_RULE(db.query, (Call, Fn, Start, Mid, Place),
             db.call_read(Mid, Place) <=
@@ -1315,6 +1494,10 @@ void buildErrorRules(Database &db, Interner &interner) {
                 db.fn_summary(Fn, Point, Source), db.fn_defined(Fn),
             !db.fn_trust(Fn), db.decl_name(Fn, Name));
 
+    DL_RULE(db.query, (Point, Base, Name),
+            db.err_effect_unknown(Point, Name) <= db.store_base(Point, Base),
+            db.slot_name(Base, Name), !db.base_known(Point, Base));
+
     DL_RULE(db.query, (Fn, Place, Point, Name),
             db.err_effect_uncovered(Point, Name) <=
                 db.inferred_read(Fn, Place), db.has_declared_effect(Fn),
@@ -1329,6 +1512,18 @@ void buildErrorRules(Database &db, Interner &interner) {
             db.err_effect_uncovered(Point, Name) <=
                 db.inferred_drop(Fn, Place), db.has_declared_effect(Fn),
             !db.effect_covered_drop(Fn, Place),
+            db.decl_point(Fn, Point), db.decl_name(Fn, Name));
+    DL_RULE(db.query, (Fn, Place, Point, Name),
+            db.err_effect_uncovered(Point, Name) <=
+                db.inferred_return(Fn, Place), db.has_declared_effect(Fn),
+            !db.effect_covered_return(Fn, Place),
+            db.decl_point(Fn, Point), db.decl_name(Fn, Name));
+
+    DL_RULE(db.query, (Fn, Source, Target, Point, Name),
+            db.err_bound_uncovered(Point, Name) <=
+                db.inferred_bound(Fn, Source, Target),
+            db.has_declared_bound(Fn),
+            !db.bound_covered(Fn, Source, Target),
             db.decl_point(Fn, Point), db.decl_name(Fn, Name));
 
     DL_RULE(db.query, (Call, Fn, Start, Mid, Index, Place, Value, Name),

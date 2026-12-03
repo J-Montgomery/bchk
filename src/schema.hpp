@@ -146,6 +146,7 @@
     X(effect_covered_read, 2)                                                  \
     X(effect_covered_write, 2)                                                 \
     X(effect_covered_drop, 2)                                                  \
+    X(effect_covered_return, 2)                                                \
     X(call_shared, 2)                                                          \
     X(call_mutable, 2)                                                         \
     X(slot_has_value, 2)                                                       \
@@ -204,7 +205,18 @@
     X(union_view, 2)                                                           \
     X(place_within, 2)                                                         \
     X(place_pointee_role, 2)                                                   \
-    X(shared_view, 1)
+    X(shared_view, 1)                                                          \
+    X(caller_place, 1)                                                         \
+    X(caller_value, 1)                                                         \
+    X(caller_slot, 2)                                                          \
+    X(store_base, 2)                                                           \
+    X(base_known, 2)                                                           \
+    X(value_from_param, 2)                                                     \
+    X(inferred_bound, 3)                                                       \
+    X(effective_bound, 3)                                                      \
+    X(has_declared_bound, 1)                                                   \
+    X(bound_covered, 3)                                                        \
+    X(inferred_return, 2)
 
 #define BCHK_ERR_RELATIONS(X)                                                  \
     X(err_unverified, 2)                                                       \
@@ -245,4 +257,6 @@
     X(err_out_occupied, 2)                                                     \
     X(err_out_slot, 2)                                                         \
     X(err_effect_uncovered, 2)                                                 \
+    X(err_effect_unknown, 2)                                                   \
+    X(err_bound_uncovered, 2)                                                  \
     X(err_unbound_ptr, 2)
