@@ -1579,6 +1579,12 @@ void buildErrorRules(Database &db, Interner &interner) {
             db.err_contract_mismatch(Point, Name) <=
                 db.fn_param(Fn, Index, Place), db.role_conflict(Place, Level),
             db.decl_point(Place, Point), db.decl_name(Place, Name));
+    DL_RULE(db.query, (Entity, First, Second, Point, Name),
+            db.err_contract_mismatch(Point, Name) <=
+                db.decl_fingerprint(Entity, First),
+            db.decl_fingerprint(Entity, Second),
+            df::datalog::where<First, Second>(points_differ),
+            db.decl_point(Entity, Point), db.decl_name(Entity, Name));
     DL_RULE(db.query, (Point, Name, Fn, Index, Place, Level, Role),
             db.err_main_param(Point, Name) <= db.fn_main(Fn),
             db.fn_param(Fn, Index, Place),

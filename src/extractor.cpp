@@ -258,6 +258,10 @@ class FactExtractorVisitor
     void emitTypeEntity(Sym entity, clang::QualType qt, Sym point,
                         std::string_view name,
                         clang::TypeSourceInfo *info = nullptr);
+    std::string typeFingerprint(clang::QualType qt) const;
+    std::string fingerprintType(clang::QualType qt,
+                                std::unordered_set<const clang::Decl *> &seen,
+                                bool top) const;
     void collectRoles(Sym entity, clang::QualType qt, unsigned level);
     void registerTypeAnnotations(clang::TypeSourceInfo *info);
     void registerTypeAnnotations(clang::TypeLoc loc);
@@ -1200,6 +1204,126 @@ void FactExtractorVisitor::emitTypeEntity(Sym entity, clang::QualType qt,
     }
     registerTypeAnnotations(info);
     collectRoles(entity, qt, 0);
+    facts.decl_fingerprint.push_back(
+        {entity, interner.intern(typeFingerprint(qt))});
+}
+
+namespace {
+
+void appendQualifiers(const clang::QualType &qt, std::string &out) {
+    if (qt.isConstQualified()) {
+        out += 'c';
+    }
+    if (qt.isVolatileQualified()) {
+        out += 'v';
+    }
+    if (qt.isRestrictQualified()) {
+        out += 'r';
+    }
+}
+
+}
+
+std::string FactExtractorVisitor::typeFingerprint(clang::QualType qt) const {
+    std::unordered_set<const clang::Decl *> seen;
+    return fingerprintType(qt, seen, true);
+}
+
+std::string FactExtractorVisitor::fingerprintType(
+    clang::QualType qt, std::unordered_set<const clang::Decl *> &seen,
+    bool top) const {
+    if (qt.isNull()) {
+        return "void";
+    }
+    clang::QualType canonical = qt.getCanonicalType();
+    if (top) {
+        canonical = canonical.getUnqualifiedType();
+    }
+    std::string out;
+    appendQualifiers(canonical, out);
+    const clang::Type *type = canonical.getTypePtrOrNull();
+    if (type == nullptr) {
+        return out + "?";
+    }
+    if (type->isPointerType()) {
+        return out + "P(" +
+               fingerprintType(canonical->getPointeeType(), seen, false) +
+               ")";
+    }
+    if (const auto *array = clang::dyn_cast<clang::ArrayType>(type)) {
+        std::string size = "*";
+        if (const auto *fixed =
+                clang::dyn_cast<clang::ConstantArrayType>(array)) {
+            size = std::to_string(fixed->getSize().getZExtValue());
+        }
+        return out + "A[" + size + "](" +
+               fingerprintType(array->getElementType(), seen, false) + ")";
+    }
+    if (const auto *fn = type->getAs<clang::FunctionProtoType>()) {
+        std::string text =
+            out + "F(" + fingerprintType(fn->getReturnType(), seen, false) +
+            ")(";
+        for (const clang::QualType param : fn->param_types()) {
+            text += fingerprintType(param, seen, true) + ",";
+        }
+        if (fn->isVariadic()) {
+            text += "...";
+        }
+        return text + ")";
+    }
+    if (const auto *record = type->getAs<clang::RecordType>()) {
+        const auto *decl = clang::cast<clang::RecordDecl>(
+            record->getDecl()->getCanonicalDecl());
+        if (!seen.insert(decl).second) {
+            return out + (decl->isUnion() ? "U@" : "R@") +
+                   decl->getNameAsString();
+        }
+        std::string text =
+            out + (decl->isUnion() ? "U<" : "R<") + decl->getNameAsString() +
+            ">{";
+        const clang::RecordDecl *definition = decl->getDefinition();
+        if (definition != nullptr) {
+            for (const clang::FieldDecl *field : definition->fields()) {
+                text += field->getNameAsString() + ":" +
+                        fingerprintType(field->getType(), seen, false);
+                text += "@" + std::to_string(context.getFieldOffset(field));
+                if (field->isBitField()) {
+                    text += ":" +
+                            std::to_string(field->getBitWidthValue(context));
+                }
+                text += ";";
+            }
+        }
+        text += "}";
+        if (decl->isCompleteDefinition()) {
+            text += "s" + std::to_string(context.getTypeSize(canonical));
+            text += "a" + std::to_string(context.getTypeAlign(canonical));
+        }
+        seen.erase(decl);
+        return text;
+    }
+    if (const auto *enum_type = type->getAs<clang::EnumType>()) {
+        const clang::EnumDecl *decl = enum_type->getDecl()->getCanonicalDecl();
+        if (!seen.insert(decl).second) {
+            return out + "E@" + decl->getNameAsString();
+        }
+        std::string text =
+            out + "E<" + decl->getNameAsString() + ">{";
+        for (const clang::EnumConstantDecl *constant : decl->enumerators()) {
+            text += constant->getNameAsString() + "=" +
+                    apIntToString(constant->getInitVal()) + ";";
+        }
+        text += "}";
+        if (!decl->getIntegerType().isNull()) {
+            text += ":" +
+                    fingerprintType(decl->getIntegerType(), seen, false);
+        }
+        seen.erase(decl);
+        return text;
+    }
+    clang::PrintingPolicy policy(context.getLangOpts());
+    policy.SuppressScope = true;
+    return out + canonical.getAsString(policy);
 }
 
 void FactExtractorVisitor::registerTypeAnnotations(

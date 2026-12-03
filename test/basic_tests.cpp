@@ -276,6 +276,27 @@ TEST(SummaryInput, IncludedSystemHeadersProduceNoProgramFacts) {
     EXPECT_TRUE(relationPresent(report, "err_summary_unbound"));
 }
 
+TEST(SummaryInput, ParameterTypeMismatchIsRejected) {
+    const Report report = analyzeWithSummary(
+        "void ext(int *BORROW p); void f(void) {}",
+        "void ext(long *BORROW p);", "ptype");
+    EXPECT_TRUE(relationPresent(report, "err_contract_mismatch"));
+}
+
+TEST(SummaryInput, CompatibleTypeSpellingsAreAccepted) {
+    const Report report = analyzeWithSummary(
+        "void ext(int *BORROW p); void f(void) {}",
+        "void ext(signed int *BORROW p);", "ptypeok");
+    EXPECT_TRUE(report.verified);
+}
+
+TEST(SummaryInput, RecordLayoutMismatchIsRejected) {
+    const Report report = analyzeWithSummary(
+        "struct S { int a; }; void ext(struct S *BORROW p); void f(void) {}",
+        "struct S { long a; }; void ext(struct S *BORROW p);", "stype");
+    EXPECT_TRUE(relationPresent(report, "err_contract_mismatch"));
+}
+
 TEST(OutputSlots, InitMustHoldOnEveryReturn) {
     expectRejected("void make(int *OWNER *MUT_BORROW out) OUT(out) INIT(out)"
                    " { }",

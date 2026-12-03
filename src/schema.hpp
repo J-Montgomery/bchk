@@ -85,6 +85,7 @@
     X(decl_name, 2)                                                            \
     X(decl_form, 2)                                                            \
     X(decl_provenance, 2)                                                      \
+    X(decl_fingerprint, 2)                                                     \
     X(decl_written_type, 2)                                                    \
     X(decl_adjusted_type, 2)                                                   \
     X(type_kind, 2)                                                            \
