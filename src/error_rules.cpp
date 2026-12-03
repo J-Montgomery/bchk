@@ -796,6 +796,8 @@ void buildErrorRules(Database &db, Interner &interner) {
     DL_RULE(db.query, (Value, Label),
             db.null_value(Value) <= db.value_const(Value, Label),
             df::datalog::where<Label>(is_null_label));
+    DL_RULE(db.query, (Value, Place, Point),
+            db.address_value(Value) <= db.value_addr(Value, Place, Point));
     DL_RULE(db.query, (Fn, Entry, Place, Value, Global),
             db.slot_holds(Entry, Place, Value) <= db.fn_entry(Fn, Entry),
             db.global_entry(Place, Global),
@@ -1209,6 +1211,51 @@ void buildErrorRules(Database &db, Interner &interner) {
                 db.event_store(Point, Place, Value),
             db.owner_place(Place), db.interior_value(Value),
             db.slot_name(Place, Name));
+    DL_RULE(db.query, (Call, Fn, Point, Index, Value, Param, Level, Role,
+                      Name),
+            db.err_role_conversion(Point, Name) <=
+                db.call_arg(Call, Index, Value), db.fn_call(Call, Fn, Point),
+            db.fn_param(Fn, Index, Param),
+            db.role_resolved(Param, Level, Role),
+            df::datalog::where<Level>(is_outer_level),
+            df::datalog::where<Role>(is_owner_role),
+            db.shared_value(Value), db.slot_name(Param, Name));
+    DL_RULE(db.query, (Call, Fn, Point, Index, Value, Param, Level, Role,
+                      Name),
+            db.err_role_conversion(Point, Name) <=
+                db.call_arg(Call, Index, Value), db.fn_call(Call, Fn, Point),
+            db.fn_param(Fn, Index, Param),
+            db.role_resolved(Param, Level, Role),
+            df::datalog::where<Level>(is_outer_level),
+            df::datalog::where<Role>(is_owner_role),
+            db.mutable_value(Value), db.slot_name(Param, Name));
+    DL_RULE(db.query, (Call, Fn, Point, Index, Value, Param, Level, Role,
+                      Name),
+            db.err_role_conversion(Point, Name) <=
+                db.call_arg(Call, Index, Value), db.fn_call(Call, Fn, Point),
+            db.fn_param(Fn, Index, Param),
+            db.role_resolved(Param, Level, Role),
+            df::datalog::where<Level>(is_outer_level),
+            df::datalog::where<Role>(is_owner_role),
+            db.interior_value(Value), db.slot_name(Param, Name));
+    DL_RULE(db.query, (Call, Fn, Point, Index, Value, Param, Level, Role,
+                      Name),
+            db.err_role_conversion(Point, Name) <=
+                db.call_arg(Call, Index, Value), db.fn_call(Call, Fn, Point),
+            db.fn_param(Fn, Index, Param),
+            db.role_resolved(Param, Level, Role),
+            df::datalog::where<Level>(is_outer_level),
+            df::datalog::where<Role>(is_owner_role),
+            db.address_value(Value), db.slot_name(Param, Name));
+    DL_RULE(db.query, (Call, Fn, Point, Index, Value, Param, Level, Role,
+                      Name),
+            db.err_role_conversion(Point, Name) <=
+                db.call_arg(Call, Index, Value), db.fn_call(Call, Fn, Point),
+            db.fn_param(Fn, Index, Param),
+            db.role_resolved(Param, Level, Role),
+            df::datalog::where<Level>(is_outer_level),
+            df::datalog::where<Role>(is_mutable_role),
+            db.shared_value(Value), db.slot_name(Param, Name));
     DL_RULE(db.query, (Point, Kind, Value, Source, Type),
             db.err_cast(Point, Kind) <=
                 db.value_cast(Value, Source, Kind, Type),

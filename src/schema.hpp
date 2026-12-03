@@ -126,6 +126,7 @@
     X(owner_param, 1)                                                          \
     X(contract_slot, 2)                                                        \
     X(null_value, 1)                                                           \
+    X(address_value, 1)                                                        \
     X(slot_has_value, 2)                                                       \
     X(strong_at, 2)                                                            \
     X(live_before, 2)                                                          \

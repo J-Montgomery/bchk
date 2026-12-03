@@ -277,6 +277,40 @@ TEST(OutputSlots, MayInitKeepsUninitializedAlternative) {
         "err_use_after_move");
 }
 
+TEST(CallRoles, OwnerParameterRejectsBorrows) {
+    expectCases({
+        {"void take@0(int *OWNER p); void f@0(int *BORROW q) { take@0(q); }",
+         {"err_role_conversion"}},
+        {"void take@0(int *OWNER p);"
+         "void f@0(int *MUT_BORROW q) { take@0(q); }",
+         {"err_role_conversion"}},
+        {"void take@0(int *OWNER p); void f@0(void) { int x; take@0(&x); }",
+         {"err_role_conversion"}},
+        {"void take@0(int *OWNER p); int *OWNER make@0(void);"
+         "void f@0(void) { take@0(make@0()); }",
+         {}},
+    });
+}
+
+TEST(CallRoles, MutableParameterRejectsSharedValue) {
+    expectRejected("void take(int *MUT_BORROW p);"
+                   "void f(int *BORROW q) { take(q); }",
+                   "err_role_conversion");
+}
+
+TEST(CallRoles, WeakerRolesAreAccepted) {
+    expectCases({
+        {"void take@0(int *BORROW p);"
+         "void f@0(int *MUT_BORROW q) { take@0(q); }",
+         {}},
+        {"void take@1(int *BORROW p); void f@1(int *OWNER q) { take@1(q); }",
+         {}},
+        {"void take@2(int *MUT_BORROW p);"
+         "void f@2(int *OWNER q) { take@2(q); }",
+         {}},
+    });
+}
+
 TEST(BannedDecl, ThreadStorageIsRejected) {
     expectCases({
         {"_Thread_local int @;", {"err_banned_decl"}},
