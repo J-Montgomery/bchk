@@ -33,7 +33,7 @@
     X(param_entry, 3)                                                          \
     X(param_idx, 3)                                                            \
     X(fn_out, 2)                                                               \
-    X(fn_init, 2)                                                              \
+    X(fn_init, 3)                                                              \
     X(fn_may_init, 2)                                                          \
     X(fn_retain, 2)                                                            \
     X(knr_promoted, 2)                                                         \
@@ -296,6 +296,13 @@
     X(release_fn, 1)                                                           \
     X(alloc_result, 1)                                                         \
     X(alloc_value, 1)                                                          \
+    X(call_result_origin, 2)                                                   \
+    X(fresh_alloc, 1)                                                          \
+    X(null_alloc, 1)                                                           \
+    X(uninit_alloc, 1)                                                         \
+    X(fresh_uninit, 1)                                                         \
+    X(alloc_hold, 2)                                                           \
+    X(fn_init_any, 2)                                                          \
     X(has_summary, 1)
 
 #define BCHK_ERR_RELATIONS(X)                                                  \

@@ -1670,3 +1670,113 @@ TEST(Realloc, PointerBearingStorageIsRejected) {
         realloc_summary, "reallocptr");
     EXPECT_TRUE(relationPresent(report, "err_invalidate_type"));
 }
+
+namespace {
+const std::string libc_alloc_summary =
+    "#include <stddef.h>\n"
+    "void *OWNER malloc(size_t n);\n"
+    "void *OWNER calloc(size_t n, size_t m) INIT(return(null));\n"
+    "DESTROY void free(void *OWNER p);\n";
+}
+
+TEST(FreshAllocation, ListPushKeepsTheNewPointeeState) {
+    const Report report = analyzeWithSummary(
+        "struct node { struct node *OWNER next; };"
+        "void *OWNER alloc(unsigned long n);"
+        "DESTROY void node_free(struct node *OWNER n);"
+        "struct node *OWNER f(int n) {"
+        " struct node *OWNER head = 0;"
+        " for (int i = 0; i < n; i++) {"
+        "  struct node *OWNER c = alloc(sizeof *c);"
+        "  c->next = head; head = c; }"
+        " return head; }",
+        "", "freshlistpush");
+    EXPECT_FALSE(relationPresent(report, "err_lost_root"));
+    EXPECT_TRUE(relationPresent(report, "err_owner_cycle"));
+}
+
+TEST(FreshAllocation, ReadOfMallocFieldAfterBindIsRejected) {
+    expectRejected("struct node { struct node *OWNER next; };"
+                   "void *OWNER alloc(unsigned long n);"
+                   "void f(void) { struct node *OWNER c = alloc(sizeof *c);"
+                   " (void)c->next; }",
+                   "err_use_after_move");
+}
+
+TEST(FreshAllocation, ReleaseOfUnwrittenMallocOwnerFieldIsAccepted) {
+    const Report report = analyzeWithSummary(
+        "#include <stdlib.h>\n"
+        "struct node { struct node *OWNER next; };"
+        "void f(void) { struct node *OWNER c = malloc(sizeof *c); free(c); }",
+        libc_alloc_summary, "freshmallocrelease");
+    EXPECT_TRUE(report.verified);
+}
+
+TEST(FreshAllocation, CallocFieldReadIsAccepted) {
+    const Report report = analyzeWithSummary(
+        "#include <stdlib.h>\n"
+        "struct node { struct node *OWNER next; };"
+        "void f(void) { struct node *OWNER c = calloc(1, sizeof *c);"
+        " (void)c->next; free(c); }",
+        libc_alloc_summary, "freshcallocread");
+    EXPECT_TRUE(report.verified);
+}
+
+TEST(FreshAllocation, CallocReleaseOfUnwrittenOwnerFieldIsAccepted) {
+    const Report report = analyzeWithSummary(
+        "#include <stdlib.h>\n"
+        "struct node { struct node *OWNER next; };"
+        "void f(void) { struct node *OWNER c = calloc(1, sizeof *c); free(c); }",
+        libc_alloc_summary, "freshcallocrelease");
+    EXPECT_TRUE(report.verified);
+}
+
+TEST(FreshAllocation, InitNullStateAppliesOnlyToTheNamedTarget) {
+    expectSafe("void make(int *OWNER *MUT_BORROW a, int *OWNER *MUT_BORROW b)"
+               " OUT(a) OUT(b) INIT(a, b(null));"
+               "DESTROY void release(int *OWNER p);"
+               "void f(void) { int *OWNER a; int *OWNER b; make(&a, &b);"
+               " release(a); }");
+    expectRejected("void make(int *OWNER *MUT_BORROW a,"
+                   " int *OWNER *MUT_BORROW b)"
+                   " OUT(a) OUT(b) INIT(a, b(null));"
+                   "DESTROY void release(int *OWNER p);"
+                   "void f(void) { int *OWNER a; int *OWNER b; make(&a, &b);"
+                   " release(b); }",
+                   "err_leak");
+}
+
+TEST(FreshAllocation, NonFreshOwnerFieldOverwriteLosesRoot) {
+    expectRejected("struct node { struct node *OWNER next; };"
+                   "void *OWNER alloc(unsigned long n);"
+                   "void g(struct node *MUT_BORROW c) {"
+                   " c->next = alloc(sizeof *c);"
+                   " c->next = alloc(sizeof *c); }",
+                   "err_lost_root");
+}
+
+TEST(FreshAllocation, CallocNullSeedDoesNotDischargeALaterOwner) {
+    const Report report = analyzeWithSummary(
+        "#include <stdlib.h>\n"
+        "struct node { struct node *OWNER next; };"
+        "void f(int k) {"
+        " struct node *OWNER c = calloc(1, sizeof *c);"
+        " if (k) { c->next = malloc(sizeof *c->next);"
+        " c->next->next = 0; }"
+        " free(c); }",
+        libc_alloc_summary, "freshcallocbranch");
+    EXPECT_TRUE(relationPresent(report, "err_nested_owner"));
+}
+
+TEST(FreshAllocation, MoveOnOnePathDoesNotDischargeAnOwnerOnAnother) {
+    expectRejected("struct node { struct node *OWNER next; };"
+                   "void *OWNER alloc(unsigned long n);"
+                   "DESTROY void release(void *OWNER p);"
+                   "void f(int k) {"
+                   " struct node *OWNER c = alloc(sizeof *c);"
+                   " if (k) { c->next = alloc(sizeof *c->next);"
+                   " release(c->next); }"
+                   " else { c->next = alloc(sizeof *c->next); }"
+                   " release(c); }",
+                   "err_nested_owner");
+}

@@ -287,7 +287,7 @@ class FactExtractorVisitor
                           std::string_view head);
     void parseByteOp(const PendingAnnotation &pending, std::string_view head);
     Sym resolveParamIndex(const PendingAnnotation &pending,
-                          std::string_view target);
+                          std::string_view target, bool allow_return);
     Sym resolveTarget(const PendingAnnotation &pending,
                       std::string_view target);
     Sym resolveGlobalPath(const PendingAnnotation &pending,
@@ -3568,9 +3568,9 @@ Sym FactExtractorVisitor::decodeExpr(const clang::Expr *expr,
                 facts.call_arg_place.push_back({invocation, index, arg_place});
             }
             if (!address_of && arg_place >= 0 &&
-                arg->getType()->isPointerType()) {
+                stripped->getType()->isPointerType()) {
                 const clang::QualType pointee =
-                    arg->getType()->getPointeeType();
+                    stripped->getType()->getPointeeType();
                 const Sym deref = pointerPlace(arg_place, pointee);
                 materializeFields(deref, pointee);
             }
@@ -4037,14 +4037,30 @@ void FactExtractorVisitor::parseParamClause(const PendingAnnotation &entry,
             fail(entry.point, "empty contract clause target");
             continue;
         }
-        const Sym index = resolveParamIndex(entry, target);
+        std::string name = target;
+        std::string state = "live";
+        std::string state_inner;
+        if (parseItem(target, name, state_inner)) {
+            if (head != "bc_init") {
+                fail(entry.point, "state on a non-INIT target " + target);
+                continue;
+            }
+            if (state_inner != "null") {
+                fail(entry.point, "unknown INIT state " + state_inner);
+                continue;
+            }
+            state = "null";
+            static_cast<void>(constValue("null"));
+        }
+        const Sym index =
+            resolveParamIndex(entry, name, head == "bc_init");
         if (index < 0) {
             continue;
         }
         if (head == "bc_out") {
             facts.fn_out.push_back({fn, index});
         } else if (head == "bc_init") {
-            facts.fn_init.push_back({fn, index});
+            facts.fn_init.push_back({fn, index, interner.intern(state)});
         } else if (head == "bc_may_init") {
             facts.fn_may_init.push_back({fn, index});
         } else if (head == "bc_retain") {
@@ -4077,7 +4093,7 @@ void FactExtractorVisitor::parseByteOp(const PendingAnnotation &entry,
         {fn, interner.intern(copy ? "copy" : "fill")});
     for (std::size_t i = 0; i < roles.size(); ++i) {
         const char *name = copy ? copy_names[i] : fill_names[i];
-        const Sym index = resolveParamIndex(entry, roles[i]);
+        const Sym index = resolveParamIndex(entry, roles[i], false);
         if (index < 0) {
             continue;
         }
@@ -4086,8 +4102,12 @@ void FactExtractorVisitor::parseByteOp(const PendingAnnotation &entry,
 }
 
 Sym FactExtractorVisitor::resolveParamIndex(const PendingAnnotation &entry,
-                                            std::string_view target) {
+                                            std::string_view target,
+                                            bool allow_return) {
     const std::string name = trim(target);
+    if (allow_return && name == "return") {
+        return interner.intern("return");
+    }
     const bool digits =
         !name.empty() && std::all_of(name.begin(), name.end(),
                                      [](unsigned char c) {

@@ -9,7 +9,7 @@
 #include "borrowck.h"
 
 void *OWNER malloc(size_t size);
-void *OWNER calloc(size_t count, size_t size);
+void *OWNER calloc(size_t count, size_t size) INIT(return(null));
 void *OWNER aligned_alloc(size_t alignment, size_t size);
 DESTROY void *OWNER realloc(void *OWNER p, size_t size) INVALIDATE(p);
 DESTROY void free(void *OWNER p);
