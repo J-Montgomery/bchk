@@ -744,6 +744,7 @@ void FactExtractorVisitor::handleFunction(const FunctionDecl *fd) {
         const Sym place = placeForVar(param);
         const Sym index = interner.intern("arg:" + std::to_string(i));
         facts.fn_param.push_back({fn, index, place});
+        facts.fn_has_param.push_back({fn, index});
         facts.param_idx.push_back({fn, index, place});
         const Sym param_point = declPoint(param, "param-decl");
         std::string param_name = param->getNameAsString();

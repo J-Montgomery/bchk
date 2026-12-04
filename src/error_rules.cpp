@@ -197,6 +197,9 @@ void buildErrorRules(Database &db, Interner &interner) {
     auto is_function_kind = [function_kind](Sym kind) {
         return kind == function_kind;
     };
+    auto is_not_function_kind = [function_kind](Sym kind) {
+        return kind != function_kind;
+    };
     auto is_complete_false = [complete_false](Sym flag) {
         return flag == complete_false;
     };
@@ -2729,6 +2732,11 @@ void buildErrorRules(Database &db, Interner &interner) {
                 db.decl_adjusted_type(Param, ParamType),
                 df::datalog::where<ArgType, ParamType>(points_differ),
                 db.decl_name(Fn, Name));
+    DL_RULE(db.query, (Point, Name, Call, Fn, Index, Value),
+            db.err_call_type(Point, Name) <=
+                db.fn_call(Call, Fn, Point), db.call_arg(Call, Index, Value),
+                !db.fn_has_param(Fn, Index), !db.fn_variadic(Fn),
+                db.decl_name(Fn, Name));
     DL_RULE(db.query, (Entity, First, Second, Point, Name),
             db.err_contract_mismatch(Point, Name) <=
                 db.decl_fingerprint(Entity, First),
@@ -3313,6 +3321,43 @@ void buildErrorRules(Database &db, Interner &interner) {
             db.type_kind(SourcePointee, SourceKind),
             df::datalog::where<SourceKind>(is_not_record_or_void),
             df::datalog::where<SourcePointee, DestPointee>(points_differ));
+    DL_RULE(db.query, (Point, Kind, Value, Source, Type, SourceType,
+                      SourcePointee, DestPointee, SourceKind, DestKind),
+            db.err_cast(Point, Kind) <=
+                db.value_cast(Value, Source, Kind, Type),
+            db.value_point(Value, Point),
+            db.value_type(Source, SourceType),
+            db.type_pointee(SourceType, SourcePointee),
+            db.type_pointee(Type, DestPointee),
+            db.type_kind(SourcePointee, SourceKind),
+            df::datalog::where<SourceKind>(is_function_kind),
+            db.type_kind(DestPointee, DestKind),
+            df::datalog::where<DestKind>(is_function_kind),
+            df::datalog::where<SourcePointee, DestPointee>(points_differ));
+    DL_RULE(db.query, (Point, Kind, Value, Source, Type, SourceType,
+                      SourcePointee, DestPointee, SourceKind, DestKind),
+            db.err_cast(Point, Kind) <=
+                db.value_cast(Value, Source, Kind, Type),
+            db.value_point(Value, Point),
+            db.value_type(Source, SourceType),
+            db.type_pointee(SourceType, SourcePointee),
+            db.type_pointee(Type, DestPointee),
+            db.type_kind(SourcePointee, SourceKind),
+            df::datalog::where<SourceKind>(is_function_kind),
+            db.type_kind(DestPointee, DestKind),
+            df::datalog::where<DestKind>(is_not_function_kind));
+    DL_RULE(db.query, (Point, Kind, Value, Source, Type, SourceType,
+                      SourcePointee, DestPointee, SourceKind, DestKind),
+            db.err_cast(Point, Kind) <=
+                db.value_cast(Value, Source, Kind, Type),
+            db.value_point(Value, Point),
+            db.value_type(Source, SourceType),
+            db.type_pointee(SourceType, SourcePointee),
+            db.type_pointee(Type, DestPointee),
+            db.type_kind(DestPointee, DestKind),
+            df::datalog::where<DestKind>(is_function_kind),
+            db.type_kind(SourcePointee, SourceKind),
+            df::datalog::where<SourceKind>(is_not_function_kind));
     DL_RULE(db.query, (Point, Place, Value),
             db.err_unsupported(Point, Place) <=
                 db.compound_escape(Value), db.value_compound(Value, Place),

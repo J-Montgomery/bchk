@@ -2488,3 +2488,252 @@ TEST(Catalog, Loan032ReturnAndParameterTargetsAreRejected) {
                    " int a = *r; (void)a; }",
                    "err_uaf");
 }
+
+TEST(Catalog, Call005FunctionPointerConversionIsRejected) {
+    expectSafe("void f(int *BORROW p);"
+               "void (*g)(int *BORROW) = (void (*)(int *BORROW))f;");
+    expectRejected("void f(int *BORROW p);"
+                   "void (*g)(int) = (void (*)(int))f;",
+                   "err_cast");
+    expectRejected("void f(int *BORROW p);"
+                   "void h(void) { void *BORROW v; v = (void *)f; }",
+                   "err_cast");
+    expectRejected("void h(void *BORROW v) {"
+                   " void (*g)(int) = (void (*)(int))v; (void)g; }",
+                   "err_cast");
+}
+
+TEST(Catalog, Call008FormatPointerArgumentsAreRejected) {
+    expectRejected("#include <stdio.h>\n"
+                   "void f(void) { int x = 0; printf(\"%n\", &x); }",
+                   "err_variadic_arg");
+    expectRejected("#include <stdio.h>\n"
+                   "void g(int *BORROW b) { scanf(\"%d\", b); }",
+                   "err_variadic_arg");
+    expectRejected("#include <stdio.h>\n"
+                   "void h(const char *BORROW s) {"
+                   " int *BORROW q = 0; sscanf(s, \"%p\", &q); }",
+                   "err_variadic_arg");
+}
+
+TEST(Catalog, Call009SignalRegistrationIsRejected) {
+    expectRejected("void signal(int, void (*)(int));"
+                   "static void h(int s) { (void)s; }"
+                   "void setup(void) { signal(2, h); }",
+                   "err_callback_arg");
+}
+
+TEST(Catalog, Call010ExitHandlerRegistrationIsRejected) {
+    expectRejected("int atexit(void (*)(void));"
+                   "static void bye(void) { }"
+                   "void setup(void) { atexit(bye); }",
+                   "err_callback_arg");
+}
+
+TEST(Catalog, Call011ConstructorAndDestructorAreRejected) {
+    expectRejected("__attribute__((constructor)) void init(void) { }",
+                   "err_extract");
+    expectRejected("__attribute__((destructor)) void fin(void) { }",
+                   "err_extract");
+    expectRejected("__attribute__((constructor(101))) void init(void) { }",
+                   "err_extract");
+    expectRejected(
+        "__attribute__((section(\".init_array\"))) void (*fp)(void) = 0;",
+        "err_extract");
+}
+
+TEST(Catalog, Call012ThreadCreationIsRejected) {
+    expectRejected(
+        "int worker(void *BORROW arg) { return *(int *)arg; }"
+        "int thrd_create(void *BORROW t, int (*fn)(void *BORROW),"
+        " void *BORROW arg);"
+        "void setup(void) { int t; int local = 1;"
+        " thrd_create(&t, worker, &local); }",
+        "err_callback_arg");
+    expectRejected(
+        "int worker(void *BORROW arg) { return *(int *)arg; }"
+        "int pthread_create(void *BORROW t, int (*fn)(void *BORROW),"
+        " void *BORROW arg);"
+        "void setup(void) { int t; int local = 1;"
+        " pthread_create(&t, worker, &local); }",
+        "err_callback_arg");
+}
+
+TEST(Catalog, Call013UnprototypedCallUsesLaterDefinition) {
+    std::vector<std::string> c17 = args;
+    c17[0] = "-std=gnu17";
+    Report accepted = analyzeSrcString(
+        include_str +
+            "DESTROY void release(void *OWNER q);"
+            "int g();"
+            "void h(int *OWNER p) { g(p); }"
+            "int g(int *OWNER q) { release(q); return 0; }",
+        c17);
+    EXPECT_TRUE(accepted.verified);
+    Report no_info = analyzeSrcString(
+        include_str + "int other();"
+                      "void k(int *BORROW p) { other(p); }",
+        c17);
+    EXPECT_FALSE(no_info.verified);
+    EXPECT_TRUE(relationPresent(no_info, "err_call_type"));
+    Report wrong_count = analyzeSrcString(
+        include_str +
+            "DESTROY void release(void *OWNER q);"
+            "int g();"
+            "void h(int *OWNER a, int *OWNER b) { g(a, b); }"
+            "int g(int *OWNER q) { release(q); return 0; }",
+        c17);
+    EXPECT_FALSE(wrong_count.verified);
+    EXPECT_TRUE(relationPresent(wrong_count, "err_call_type"));
+    Report wrong_role = analyzeSrcString(
+        include_str +
+            "DESTROY void release(void *OWNER q);"
+            "int g();"
+            "void h(int *BORROW p) { g(p); }"
+            "int g(int *OWNER q) { release(q); return 0; }",
+        c17);
+    EXPECT_FALSE(wrong_role.verified);
+    EXPECT_TRUE(relationPresent(wrong_role, "err_role_conversion"));
+}
+
+TEST(Catalog, Call014KnRDefinitionRoles) {
+    std::vector<std::string> c89 = args;
+    c89[0] = "-std=gnu89";
+    Report accepted = analyzeSrcString(
+        include_str +
+            "DESTROY void release(void *OWNER q);"
+            "int g(q, n) int *OWNER q; int n; { release(q); return n; }"
+            "int h(r) int *BORROW r; { return *r; }",
+        c89);
+    EXPECT_TRUE(accepted.verified);
+    Report missing = analyzeSrcString(
+        include_str + "int h(r) int *r; { return *r; }", c89);
+    EXPECT_FALSE(missing.verified);
+    EXPECT_TRUE(relationPresent(missing, "err_ptr_missing_role"));
+}
+
+TEST(Catalog, Ret003OwnerResultFromNonOwnerSourceIsRejected) {
+    expectRejected("int *OWNER f(int *BORROW b) { return b; }",
+                   "err_role_conversion");
+    expectRejected("int *OWNER g(void) { static int s; return &s; }",
+                   "err_role_conversion");
+    expectRejected("int *OWNER h(int *OWNER p) { return p + 1; }",
+                   "err_role_conversion");
+}
+
+TEST(Catalog, Ret004OwnerResultBoundToBorrowIsRejected) {
+    expectRejected("int *OWNER make(void);"
+                   "void f(void) { int *BORROW b = make(); int v = *b;"
+                   " (void)v; }",
+                   "err_leak");
+}
+
+TEST(Catalog, Ret007BorrowedSubobjectResultIsTracked) {
+    expectSafe("struct S { int x; int *BORROW p; };"
+               "int *BORROW fx(struct S *BORROW s LIFETIME_BOUND(return))"
+               " { return &s->x; }"
+               "int *BORROW fp(struct S *BORROW s LIFETIME_BOUND(return))"
+               " { return s->p; }");
+    expectRejected("struct S { int x; int *BORROW p; };"
+                   "int *BORROW fx(struct S *BORROW s"
+                   " LIFETIME_BOUND(return)) { return &s->x; }"
+                   "void caller(void) { int *BORROW r;"
+                   " { struct S s = {0, 0}; r = fx(&s); }"
+                   " int v = *r; (void)v; }",
+                   "err_uaf");
+}
+
+TEST(Catalog, Ret008OwnerMovedWhileBorrowedIsRejected) {
+    GTEST_SKIP() << "escaped out-parameter loan demand is not modelled";
+    expectRejected("void *OWNER malloc(unsigned long n);"
+                   "int *OWNER f(int *BORROW *MUT_BORROW out) {"
+                   " int *OWNER p = malloc(4); *out = p; return p; }",
+                   "err_borrow_moved");
+}
+
+TEST(Catalog, Ret009NullOwnerResultIsAccepted) {
+    expectSafe("void *OWNER malloc(unsigned long n);"
+               "DESTROY void free(void *OWNER p);"
+               "int *OWNER f(int c) { if (c) return malloc(4); return 0; }"
+               "void g(int c) { int *OWNER p = f(c); free(p); }");
+}
+
+TEST(Catalog, Ret010ReturnRoleRedeclarationIsRejected) {
+    expectRejected("int *OWNER make(void);"
+                   "int *BORROW make(void) { static int s; return &s; }",
+                   "err_role_conflict");
+}
+
+TEST(Catalog, Ret011ReturnRolePlacement) {
+    expectSafe("char *OWNER b(void);"
+               "char *BORROW *OWNER d(void);"
+               "char **OWNER e(void);");
+    expectRejected("OWNER char *a(void);", "err_extract");
+    expectRejected("char **c(void);", "err_ptr_missing_role");
+}
+
+TEST(Catalog, Ret012StructReturnOwnerFieldIsTransferred) {
+    expectSafe("void *OWNER malloc(unsigned long n);"
+               "DESTROY void free(void *OWNER p);"
+               "struct S { int *OWNER o; };"
+               "struct S mk(void) { struct S s = { malloc(4) };"
+               " return s; }"
+               "void f(void) { struct S s = mk(); free(s.o); }");
+}
+
+TEST(Catalog, Ret012StructReturnLocalBorrowIsRejected) {
+    GTEST_SKIP() << "field-wise loan transfer for returned records is"
+                    " not modelled";
+    expectRejected("void *OWNER malloc(unsigned long n);"
+                   "struct S { int *BORROW p; int *OWNER o; };"
+                   "struct S mk(void) { int x = 0;"
+                   " struct S s = { &x, malloc(4) }; return s; }",
+                   "err_dangling_ret");
+}
+
+TEST(Catalog, Ret013VoidOwnerTypedView) {
+    expectSafe("void *OWNER make(unsigned long n);"
+               "DESTROY void free(void *OWNER p);"
+               "struct T { int x; };"
+               "void f(void) { struct T *OWNER t = make(sizeof *t);"
+               " free(t); }");
+    expectRejected("void *OWNER make(unsigned long n);"
+                   "DESTROY void free(void *OWNER p);"
+                   "struct T;"
+                   "void f(void) { struct T *OWNER t = make(4); free(t); }",
+                   "err_incomplete_owner");
+}
+
+TEST(Catalog, Ret013VoidOwnerPointerBearingViewIsRejected) {
+    GTEST_SKIP() << "typed release of an unknown void owner is not tracked";
+    expectRejected("void *OWNER make(unsigned long n);"
+                   "DESTROY void free(void *OWNER p);"
+                   "struct T { int *OWNER p; };"
+                   "void f(void) { struct T *OWNER t = make(sizeof *t);"
+                   " free(t); }",
+                   "err_nested_owner");
+}
+
+TEST(Catalog, Ret016OwnerTakenOutOfOutParameterIsRejected) {
+    expectRejected("int *OWNER take(int *OWNER *MUT_BORROW slot) {"
+                   " return *slot; }",
+                   "err_mut_conflict");
+}
+
+TEST(Catalog, Ret017BorrowOutParameter) {
+    expectSafe("void pick(int *BORROW *MUT_BORROW out,"
+               " int *BORROW a LIFETIME_BOUND(out)) { *out = a; }"
+               "void nobound(int *BORROW *MUT_BORROW out,"
+               " int *BORROW a) { *out = a; }"
+               "void stat(int *BORROW *MUT_BORROW out) {"
+               " static int s; *out = &s; }");
+    expectRejected("void local(int *BORROW *MUT_BORROW out) {"
+                   " int x = 0; *out = &x; }",
+                   "err_dangling_borrow");
+    expectRejected("void pick(int *BORROW *MUT_BORROW out,"
+                   " int *BORROW a LIFETIME_BOUND(out)) { *out = a; }"
+                   "void caller(void) { int *BORROW r = 0;"
+                   " { int x = 0; pick(&r, &x); }"
+                   " int v = *r; (void)v; }",
+                   "err_uaf");
+}

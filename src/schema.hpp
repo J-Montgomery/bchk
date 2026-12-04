@@ -30,6 +30,7 @@
     X(fn_unchecked, 2)                                                         \
     X(fn_allowed_builtin, 1)                                                   \
     X(fn_param, 3)                                                             \
+    X(fn_has_param, 2)                                                         \
     X(param_value, 2)                                                          \
     X(param_entry, 3)                                                          \
     X(param_idx, 3)                                                            \
