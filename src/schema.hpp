@@ -213,10 +213,10 @@
     X(slot_rebind, 2)                                                          \
     X(borrow_place, 1)                                                         \
     X(mut_borrow_place, 1)                                                     \
-    X(shared_loan, 2)                                                          \
-    X(mutable_loan, 2)                                                         \
-    X(use_shared, 2)                                                           \
-    X(use_mutable, 2)                                                          \
+    X(shared_loan, 3)                                                          \
+    X(mutable_loan, 3)                                                         \
+    X(use_shared, 3)                                                           \
+    X(use_mutable, 3)                                                          \
     X(shared_value, 1)                                                         \
     X(mutable_value, 1)                                                        \
     X(interior_value, 1)                                                       \
@@ -227,8 +227,8 @@
     X(return_point, 1)                                                         \
     X(owner_cast, 1)                                                           \
     X(mut_cast, 1)                                                             \
-    X(demand_shared, 2)                                                        \
-    X(demand_mutable, 2)                                                       \
+    X(demand_shared, 3)                                                        \
+    X(demand_mutable, 3)                                                       \
     X(generation, 2)                                                           \
     X(stale_before, 2)                                                         \
     X(stale_after, 2)                                                          \

@@ -1129,6 +1129,60 @@ TEST(Instances, StaleBorrowAcrossReallocationIsRejected) {
                    "err_uaf");
 }
 
+TEST(Instances, BorrowRebindPerIterationIsAccepted) {
+    expectSafe("void *OWNER alloc(unsigned long n);"
+               "DESTROY void release(void *OWNER p);"
+               "void use(void *BORROW q);"
+               "void f(int n) { for (int i = 0; i < n; i++) {"
+               " void *OWNER p = alloc(1); void *BORROW r = p;"
+               " use(r); release(p); } }");
+}
+
+TEST(Instances, BorrowUseAfterReleaseInIterationIsRejected) {
+    expectRejected("void *OWNER alloc(unsigned long n);"
+                   "DESTROY void release(void *OWNER p);"
+                   "void use(void *BORROW q);"
+                   "void f(int n) { for (int i = 0; i < n; i++) {"
+                   " void *OWNER p = alloc(1); void *BORROW r = p;"
+                   " release(p); use(r); } }",
+                   "err_borrow_moved");
+}
+
+TEST(Instances, DirectReadOfMutablyBorrowedOwnerIsRejected) {
+    expectRejected("void *OWNER alloc(unsigned long n);"
+                   "DESTROY void release(void *OWNER p);"
+                   "void use(void *BORROW q);"
+                   "void f(void) { void *OWNER p = alloc(1);"
+                   " void *OWNER *MUT_BORROW pp = &p; use(p);"
+                   " *pp = alloc(1); release(p); }",
+                   "err_mut_conflict");
+}
+
+TEST(Instances, DirectReadOfMutablyBorrowedIntIsRejected) {
+    expectRejected("void f(void) { int x = 0; int *MUT_BORROW m = &x;"
+                   " int v = x; *m = 1; (void)v; }",
+                   "err_mut_conflict");
+}
+
+TEST(Instances, BorrowRebindBeforeReleaseIsAccepted) {
+    expectSafe("void *OWNER alloc(unsigned long n);"
+               "DESTROY void release(void *OWNER p);"
+               "void use(void *BORROW q);"
+               "void f(void) { void *OWNER a = alloc(1);"
+               " void *OWNER b = alloc(1); void *BORROW r = a;"
+               " use(r); r = b; release(a); use(r); release(b); }");
+}
+
+TEST(Instances, BorrowUseAfterReleaseBeforeRebindIsRejected) {
+    expectRejected("void *OWNER alloc(unsigned long n);"
+                   "DESTROY void release(void *OWNER p);"
+                   "void use(void *BORROW q);"
+                   "void f(void) { void *OWNER a = alloc(1);"
+                   " void *OWNER b = alloc(1); void *BORROW r = a;"
+                   " release(a); use(r); r = b; use(r); release(b); }",
+                   "err_borrow_moved");
+}
+
 TEST(Allocation, UseByNameAfterReleaseThroughBorrowIsRejected) {
     expectRejected("void *OWNER alloc(unsigned long n);"
                    "DESTROY void release(void *OWNER p);"
