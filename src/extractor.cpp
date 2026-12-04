@@ -213,6 +213,7 @@ class FactExtractorVisitor
     void handleFunction(const FunctionDecl *fd);
     void extractFunction(const FunctionDecl *fd, Sym fn);
     void emitCfg(const FunctionDecl *fd, Sym entry, Sym exit);
+    Sym nullBranchSlot(const Stmt *terminator, bool &null_on_true);
     void decodeStmt(const Stmt *stmt, const Points &points);
     void decodeDeclarator(const VarDecl *vd, Points points);
 
@@ -1920,6 +1921,7 @@ void FactExtractorVisitor::extractFunction(const FunctionDecl *fd, Sym fn) {
     for (unsigned i = 0; i < fd->getNumParams(); ++i) {
         const Sym place = placeForVar(fd->getParamDecl(i));
         facts.param_entry.push_back({place, fn, entry});
+        facts.param_value.push_back({place, freshValue("param-owner")});
         facts.lifetime_end.push_back({place, exit});
         const clang::QualType param_type = fd->getParamDecl(i)->getType();
         if (param_type->isPointerType()) {
@@ -2060,13 +2062,101 @@ void FactExtractorVisitor::emitCfg(const FunctionDecl *fd, Sym entry,
     }
 
     for (const clang::CFGBlock *block : *cfg) {
+        Sym null_slot = -1;
+        bool null_on_true = false;
+        if (block->succ_size() == 2) {
+            null_slot =
+                nullBranchSlot(block->getTerminatorStmt(), null_on_true);
+        }
+        unsigned succ_index = 0;
         for (auto succ = block->succ_begin(); succ != block->succ_end();
-             ++succ) {
+             ++succ, ++succ_index) {
             if (*succ != nullptr) {
                 facts.cfg_edge.push_back({tail[block], head[*succ]});
+                if (null_slot >= 0 &&
+                    ((succ_index == 0) == null_on_true)) {
+                    facts.null_edge.push_back(
+                        {tail[block], head[*succ], null_slot});
+                }
             }
         }
     }
+}
+
+Sym FactExtractorVisitor::nullBranchSlot(const Stmt *terminator,
+                                         bool &null_on_true) {
+    if (terminator == nullptr) {
+        return -1;
+    }
+    const clang::Expr *cond = nullptr;
+    if (const auto *stmt = clang::dyn_cast<clang::IfStmt>(terminator)) {
+        cond = stmt->getCond();
+    } else if (const auto *stmt =
+                   clang::dyn_cast<clang::WhileStmt>(terminator)) {
+        cond = stmt->getCond();
+    } else if (const auto *stmt = clang::dyn_cast<clang::DoStmt>(terminator)) {
+        cond = stmt->getCond();
+    } else if (const auto *stmt = clang::dyn_cast<clang::ForStmt>(terminator)) {
+        cond = stmt->getCond();
+    }
+    if (cond == nullptr) {
+        return -1;
+    }
+    auto is_null_constant = [this](const clang::Expr *expr) {
+        const clang::Expr *e = expr->IgnoreParens();
+        if (e->isNullPointerConstant(this->context,
+                                     clang::Expr::NPC_ValueDependentIsNull)) {
+            return true;
+        }
+        if (const auto *cast = clang::dyn_cast<clang::CastExpr>(e)) {
+            return cast->getCastKind() == clang::CK_NullToPointer;
+        }
+        return false;
+    };
+    auto slot_load = [this](const clang::Expr *expr) -> Sym {
+        const clang::Expr *stripped = expr->IgnoreParenImpCasts();
+        if (!stripped->getType()->isPointerType()) {
+            return -1;
+        }
+        if (!clang::isa<clang::DeclRefExpr>(stripped) &&
+            !clang::isa<clang::MemberExpr>(stripped)) {
+            return -1;
+        }
+        return placeOfExpr(stripped);
+    };
+    const clang::Expr *e = cond->IgnoreParens();
+    if (const auto *unary = clang::dyn_cast<clang::UnaryOperator>(e)) {
+        if (unary->getOpcode() == clang::UO_LNot) {
+            const Sym slot = slot_load(unary->getSubExpr());
+            if (slot >= 0) {
+                null_on_true = true;
+                return slot;
+            }
+        }
+        return -1;
+    }
+    if (const auto *binary = clang::dyn_cast<clang::BinaryOperator>(e)) {
+        if (binary->getOpcode() == clang::BO_EQ ||
+            binary->getOpcode() == clang::BO_NE) {
+            Sym slot = -1;
+            if (is_null_constant(binary->getRHS())) {
+                slot = slot_load(binary->getLHS());
+            } else if (is_null_constant(binary->getLHS())) {
+                slot = slot_load(binary->getRHS());
+            }
+            if (slot >= 0) {
+                null_on_true = binary->getOpcode() == clang::BO_EQ;
+                return slot;
+            }
+        }
+        return -1;
+    }
+    const Sym slot = slot_load(e);
+    if (slot >= 0) {
+        null_on_true = false;
+        return slot;
+    }
+    return -1;
 }
 
 void FactExtractorVisitor::decodeStmt(const Stmt *stmt, const Points &points) {
@@ -3467,6 +3557,8 @@ Sym FactExtractorVisitor::decodeExpr(const clang::Expr *expr,
                 if (arg_place >= 0) {
                     facts.call_store_place.push_back(
                         {invocation, index, arg_place});
+                    facts.call_init_value.push_back(
+                        {invocation, index, freshValue("init-store")});
                 }
             }
             if (!address_of) {

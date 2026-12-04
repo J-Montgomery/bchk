@@ -5,6 +5,7 @@
     X(point_phase, 2)                                                          \
     X(point_fn, 2)                                                             \
     X(cfg_edge, 2)                                                             \
+    X(null_edge, 3)                                                            \
     X(eval_edge, 2)                                                            \
     X(full_expr_end, 1)                                                        \
     X(scope_begin, 2)                                                          \
@@ -28,6 +29,7 @@
     X(fn_unchecked, 2)                                                         \
     X(fn_allowed_builtin, 1)                                                   \
     X(fn_param, 3)                                                             \
+    X(param_value, 2)                                                          \
     X(param_entry, 3)                                                          \
     X(param_idx, 3)                                                            \
     X(fn_out, 2)                                                               \
@@ -52,6 +54,7 @@
     X(call_arg_address, 2)                                                     \
     X(call_vararg, 2)                                                          \
     X(call_store_place, 3)                                                     \
+    X(call_init_value, 3)                                                      \
     X(fn_byte_arg, 3)                                                          \
     X(fn_byte_kind, 2)                                                         \
     X(indirect_call, 2)                                                        \
@@ -179,6 +182,9 @@
     X(uninit_after, 2)                                                         \
     X(moved_before, 2)                                                         \
     X(moved_after, 2)                                                          \
+    X(unmoved_before, 2)                                                       \
+    X(unmoved_after, 2)                                                        \
+    X(moved_target, 2)                                                         \
     X(ended_before, 2)                                                         \
     X(released_after, 2)                                                       \
     X(released_before, 2)                                                      \
@@ -200,6 +206,11 @@
     X(value_origin_of, 2)                                                      \
     X(slot_holds, 3)                                                           \
     X(slot_alias, 3)                                                           \
+    X(address_holds, 3)                                                        \
+    X(address_multi, 2)                                                        \
+    X(address_unknown, 2)                                                      \
+    X(address_target_value, 1)                                                 \
+    X(slot_rebind, 2)                                                          \
     X(borrow_place, 1)                                                         \
     X(mut_borrow_place, 1)                                                     \
     X(shared_loan, 2)                                                          \

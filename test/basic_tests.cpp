@@ -37,7 +37,8 @@ TEST(FnDecls, UnannotatedBodilessCallIsRejected) {
 
 TEST(PtrAnnotations, RoleAfterStarIsAccepted) {
     expectCases({
-        {"int @(char *OWNER p) { return 0; }", {}},
+        {"DESTROY void drop(char *OWNER p);"
+         "int @(char *OWNER p) { drop(p); return 0; }", {}},
         {"int @(char *BORROW p) { return 0; }", {}},
         {"int @(char *MUT_BORROW p) { return 0; }", {}},
         {"void @(int *OWNER *MUT_BORROW out) {}", {}},
@@ -335,9 +336,24 @@ TEST(OutputSlots, IndirectSlotIsRejected) {
 }
 
 TEST(OutputSlots, InitClauseInitializesSlot) {
-    expectSafe("void make(int *OWNER *MUT_BORROW out) OUT(out) INIT(out);"
-               "void f(void) { int *OWNER p; make(&p);"
-               " int v = (p != 0); (void)v; }");
+    expectSafe("DESTROY void release(int *OWNER p);"
+               "void make(int *OWNER *MUT_BORROW out) OUT(out) INIT(out);"
+               "void f(void) { int *OWNER p; make(&p); release(p); }");
+}
+
+TEST(OutputSlots, DroppedInitOwnerIsRejected) {
+    expectRejected("void make(int *OWNER *MUT_BORROW out) OUT(out) INIT(out);"
+                   "void f(void) { int *OWNER p; make(&p); }",
+                   "err_leak");
+}
+
+TEST(OutputSlots, OverwrittenInitOwnerIsLostRoot) {
+    expectRejected("void *OWNER alloc(unsigned long n);"
+                   "DESTROY void release(void *OWNER p);"
+                   "void make(void *OWNER *MUT_BORROW out) OUT(out) INIT(out);"
+                   "void f(void) { void *OWNER p; make(&p);"
+                   " p = alloc(1); release(p); }",
+                   "err_lost_root");
 }
 
 TEST(OutputSlots, MayInitKeepsUninitializedAlternative) {
@@ -397,10 +413,11 @@ TEST(CallRoles, WeakerRolesAreAccepted) {
         {"void take@0(int *BORROW p);"
          "void f@0(int *MUT_BORROW q) { take@0(q); }",
          {}},
-        {"void take@1(int *BORROW p); void f@1(int *OWNER q) { take@1(q); }",
+        {"void take@1(int *BORROW p);"
+         "int *OWNER f@1(int *OWNER q) { take@1(q); return q; }",
          {}},
         {"void take@2(int *MUT_BORROW p);"
-         "void f@2(int *OWNER q) { take@2(q); }",
+         "int *OWNER f@2(int *OWNER q) { take@2(q); return q; }",
          {}},
     });
 }
@@ -724,6 +741,139 @@ TEST(Allocation, EarlyReturnLeakIsRejected) {
                    "err_leak");
 }
 
+TEST(Allocation, ConditionalReleaseStillLeaks) {
+    expectRejected("void *OWNER alloc(unsigned long n);"
+                   "DESTROY void release(void *OWNER p);"
+                   "void f(int c) { void *OWNER p = alloc(1);"
+                   " if (c) release(p); return; }",
+                   "err_leak");
+}
+
+TEST(Allocation, ConditionalReleaseReturnPathStillLeaks) {
+    expectRejected("void *OWNER g(void);"
+                   "DESTROY void release(void *OWNER p);"
+                   "void f(int c) { void *OWNER p = g();"
+                   " if (c) { release(p); return; } return; }",
+                   "err_leak");
+}
+
+TEST(Allocation, MayTargetStoreDoesNotClearMove) {
+    expectRejected("void *OWNER alloc(unsigned long n);"
+                   "DESTROY void release(void *OWNER p);"
+                   "void use(void *BORROW q);"
+                   "void f(int c) { void *OWNER a = alloc(1);"
+                   " void *OWNER b = alloc(1); void *OWNER k = a;"
+                   " void *OWNER *MUT_BORROW pp;"
+                   " if (c) pp = &a; else pp = &b;"
+                   " *pp = alloc(1); use(a); release(k); release(b); }",
+                   "err_use_after_move");
+}
+
+TEST(Allocation, OwnerArgumentWithOwnedTemporaryStillLeaks) {
+    expectRejected("void *OWNER alloc(unsigned long n);"
+                   "void take(void *OWNER x);"
+                   "void f(void) { void *OWNER p = alloc(1);"
+                   " take(alloc(2)); }",
+                   "err_leak");
+}
+
+TEST(Allocation, OwnerArgumentWithCallTemporaryStillLeaks) {
+    expectRejected("void *OWNER alloc(unsigned long n);"
+                   "void *OWNER g(void);"
+                   "void take(void *OWNER x);"
+                   "void f(void) { void *OWNER p = alloc(1); take(g()); }",
+                   "err_leak");
+}
+
+TEST(Allocation, UnreleasedOwnerParameterLeaks) {
+    expectRejected("void f(void *OWNER p) { }", "err_leak");
+}
+
+TEST(Allocation, ConditionallyReleasedOwnerParameterLeaks) {
+    expectRejected("DESTROY void release(void *OWNER p);"
+                   "void f(void *OWNER p, int c) { if (c) release(p); }",
+                   "err_leak");
+}
+
+TEST(Allocation, OwnerParameterWithBareReturnLeaks) {
+    expectRejected("int f(void *OWNER p) { return 0; }", "err_leak");
+}
+
+TEST(Allocation, OwnerParameterReleaseIsAccepted) {
+    expectSafe("DESTROY void release(void *OWNER p);"
+               "void f(void *OWNER p) { release(p); }");
+}
+
+TEST(Allocation, OwnerParameterReturnIsAccepted) {
+    expectSafe("void *OWNER f(void *OWNER p) { return p; }");
+}
+
+TEST(Allocation, OwnerParameterHandoffIsAccepted) {
+    expectSafe("void take(void *OWNER p);"
+               "void f(void *OWNER p) { take(p); }");
+}
+
+TEST(Allocation, OwnerParameterMoveAndReleaseIsAccepted) {
+    expectSafe("DESTROY void release(void *OWNER p);"
+               "void f(void *OWNER p) { void *OWNER k = p; release(k); }");
+}
+
+TEST(Allocation, NegatedNullEarlyReturnIsAccepted) {
+    expectSafe("DESTROY void release(void *OWNER p);"
+               "void f(void *OWNER p) { if (!p) return; release(p); }");
+}
+
+TEST(Allocation, NullCompareEarlyReturnIsAccepted) {
+    expectSafe("DESTROY void release(void *OWNER p);"
+               "void f(void *OWNER p) { if (p == 0) return; release(p); }");
+}
+
+TEST(Allocation, ReversedNullCompareEarlyReturnIsAccepted) {
+    expectSafe("DESTROY void release(void *OWNER p);"
+               "void f(void *OWNER p) { if (0 == p) return; release(p); }");
+}
+
+TEST(Allocation, VoidPointerNullEarlyReturnIsAccepted) {
+    expectSafe("DESTROY void release(void *OWNER p);"
+               "void f(void *OWNER p) { if (p == (void *)0) return;"
+               " release(p); }");
+}
+
+TEST(Allocation, NullMacroEarlyReturnIsAccepted) {
+    expectSafe("#define NULL ((void *)0)\n"
+               "DESTROY void release(void *OWNER p);"
+               "void f(void *OWNER p) { if (p == NULL) return; release(p); }");
+}
+
+TEST(Allocation, TruthyOwnerReleaseIsAccepted) {
+    expectSafe("DESTROY void release(void *OWNER p);"
+               "void f(void *OWNER p) { if (p) release(p); }");
+}
+
+TEST(Allocation, NotEqualOwnerHandoffIsAccepted) {
+    expectSafe("void take(void *OWNER x);"
+               "void f(void *OWNER p) { if (p != 0) take(p); }");
+}
+
+TEST(Allocation, TruthyOwnerReturnLeaks) {
+    expectRejected("DESTROY void release(void *OWNER p);"
+                   "void f(void *OWNER p) { if (p) return; release(p); }",
+                   "err_leak");
+}
+
+TEST(Allocation, UnrelatedConditionReturnLeaks) {
+    expectRejected("DESTROY void release(void *OWNER p);"
+                   "void f(void *OWNER p, int c) { if (c) return;"
+                   " release(p); }",
+                   "err_leak");
+}
+
+TEST(Allocation, NegatedOwnerReleaseLeaks) {
+    expectRejected("DESTROY void release(void *OWNER p);"
+                   "void f(void *OWNER p) { if (!p) release(p); }",
+                   "err_leak");
+}
+
 TEST(Destroy, DuplicateDestroyIsRejected) {
     expectRejected("struct S { int v; };"
                    "DESTROY void first(struct S *OWNER s);"
@@ -980,7 +1130,6 @@ TEST(Instances, StaleBorrowAcrossReallocationIsRejected) {
 }
 
 TEST(Allocation, UseByNameAfterReleaseThroughBorrowIsRejected) {
-    GTEST_SKIP() << "a release through *pp does not reach the place p";
     expectRejected("void *OWNER alloc(unsigned long n);"
                    "DESTROY void release(void *OWNER p);"
                    "void use(void *BORROW q);"
