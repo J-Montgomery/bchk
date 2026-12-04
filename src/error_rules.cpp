@@ -413,6 +413,11 @@ void buildErrorRules(Database &db, Interner &interner) {
             db.unmoved_before(Point, Place),
             !db.moved_target(Point, Place),
             db.slot_name(Place, Name), !db.exit_context(Point));
+    DL_RULE(db.query, (Point, Call, Fn, Start, Type, TypeField, Name),
+            db.err_leak(Point, Name) <= db.discarded_call(Call, Point),
+            db.fn_call(Call, Fn, Start), db.fn_return_type(Fn, Type),
+            db.owning_field(Type, TypeField),
+            db.decl_name(Fn, Name), !db.exit_context(Point));
     DL_RULE(db.query, (Point, Slot, Value, Name),
             db.err_double_free(Point, Name) <=
                 db.event_load(Point, Slot, Value), db.released_load(Point, Slot),
@@ -1622,6 +1627,16 @@ void buildErrorRules(Database &db, Interner &interner) {
     DL_RULE(db.query, (Result, Call, Fn, Start),
             db.alloc_result(Result) <= db.value_call(Result, Call),
             db.fn_call(Call, Fn, Start), db.alloc_fn(Fn));
+    DL_RULE(db.query, (Value, Call, Fn, Start, Type, TypeField, Point, Place),
+            db.alloc_result(Value) <= db.value_call(Value, Call),
+            db.fn_call(Call, Fn, Start), db.fn_return_type(Fn, Type),
+            db.owning_field(Type, TypeField),
+            db.event_bind(Point, Place, Value), db.owner_place(Place));
+    DL_RULE(db.query, (Value, Call, Fn, Start, Type, TypeField, Point, Place),
+            db.alloc_result(Value) <= db.value_call(Value, Call),
+            db.fn_call(Call, Fn, Start), db.fn_return_type(Fn, Type),
+            db.owning_field(Type, TypeField),
+            db.event_store(Point, Place, Value), db.owner_place(Place));
     DL_RULE(db.query, (Value, Call, Fn, Start),
             db.owner_token(Value) <= db.call_result_origin(Value, Call),
             db.fn_call(Call, Fn, Start), db.alloc_fn(Fn));

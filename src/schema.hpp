@@ -63,6 +63,7 @@
     X(indirect_call, 2)                                                        \
     X(event_bind, 3)                                                           \
     X(event_store, 3)                                                          \
+    X(discarded_call, 2)                                                       \
     X(assign_value, 4)                                                         \
     X(event_load, 3)                                                           \
     X(event_return, 3)                                                         \

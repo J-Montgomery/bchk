@@ -338,6 +338,11 @@ class FactExtractorVisitor
     void emitZeroInitializer(Sym place, clang::QualType type, Sym point);
     void emitAggregateTransfer(Sym destination, Sym source, clang::QualType type,
                                Sym point, bool bind);
+    void emitRecordCallFieldValues(Sym destination, clang::QualType type,
+                                   Sym invocation, Sym point, bool bind);
+    const clang::CallExpr *directRecordCall(const clang::Expr *expr) const;
+    void scanDiscardedValue(const clang::Expr *expr, Sym point);
+    bool discardedStatementValue(const clang::Stmt *stmt) const;
     void emitVlaSizeEvents(clang::QualType type, Sym point);
     void emitEvalOrder(const clang::FunctionDecl *fd);
     void orderStmt(const clang::Stmt *stmt);
@@ -451,6 +456,7 @@ class FactExtractorVisitor
     std::unordered_map<const clang::Type *, std::string> type_annotations;
     std::unordered_map<std::string, Sym> const_values;
     std::unordered_map<const clang::Expr *, Sym> expr_values;
+    std::unordered_map<const clang::CallExpr *, Sym> call_invocations;
     std::unordered_map<std::string, Sym> child_places;
     std::unordered_map<Sym, clang::QualType> place_types;
     std::unordered_map<const clang::CompoundLiteralExpr *, Sym> compound_places;
@@ -473,6 +479,7 @@ class FactExtractorVisitor
     std::unordered_set<const clang::Decl *> annotated_decls;
     std::unordered_set<const clang::Type *> reported_vla;
     std::unordered_set<const clang::Decl *> handled_implicit;
+    std::unordered_set<Sym> discarded_calls;
     std::unordered_map<Sym, std::unordered_map<unsigned, Sym>> role_levels;
     std::vector<Sym> pending_temps;
     std::vector<PendingAnnotation> pending;
@@ -2353,6 +2360,9 @@ void FactExtractorVisitor::decodeStmt(const Stmt *stmt, const Points &points) {
         } else if (const auto *expr = clang::dyn_cast<clang::Expr>(stmt)) {
             facts.cfg_edge.push_back({points.start, points.mid});
             valueOfExpr(expr);
+            if (discardedStatementValue(expr)) {
+                scanDiscardedValue(expr, points.mid);
+            }
         } else if (clang::isa<clang::CompoundStmt>(stmt) ||
                    clang::isa<clang::IfStmt>(stmt) ||
                    clang::isa<clang::WhileStmt>(stmt) ||
@@ -2926,7 +2936,17 @@ void FactExtractorVisitor::emitInitializer(Sym place, clang::QualType type,
             return;
         }
     }
-    emitBind(point, place, valueOfExpr(init));
+    const Sym value = valueOfExpr(init);
+    if (canonical->isRecordType() && typeContainsPointer(canonical)) {
+        if (const clang::CallExpr *call = directRecordCall(init)) {
+            const auto found = call_invocations.find(call);
+            if (found != call_invocations.end()) {
+                emitRecordCallFieldValues(place, canonical, found->second, point,
+                                          true);
+            }
+        }
+    }
+    emitBind(point, place, value);
 }
 
 void FactExtractorVisitor::emitZeroInitializer(Sym place, clang::QualType type,
@@ -2990,6 +3010,195 @@ void FactExtractorVisitor::emitZeroInitializer(Sym place, clang::QualType type,
     }
     if (const auto *complex = canonical->getAs<clang::ComplexType>()) {
         emitZeroInitializer(place, complex->getElementType(), point);
+    }
+}
+
+void FactExtractorVisitor::emitRecordCallFieldValues(Sym destination,
+                                                     clang::QualType type,
+                                                     Sym invocation, Sym point,
+                                                     bool bind) {
+    if (destination < 0 || type.isNull() || invocation < 0) {
+        return;
+    }
+    const clang::QualType canonical = type.getCanonicalType();
+    if (canonical->isPointerType() || canonical->isNullPtrType()) {
+        const Sym value = freshValue("call-field");
+        facts.value_call.push_back({value, invocation});
+        if (bind) {
+            emitBind(point, destination, value);
+        } else {
+            emitStore(point, destination, value);
+        }
+        return;
+    }
+    if (const auto *array =
+            clang::dyn_cast<clang::ArrayType>(canonical.getTypePtr())) {
+        const clang::QualType element_type = array->getElementType();
+        if (!typeContainsPointer(element_type)) {
+            return;
+        }
+        if (const auto *fixed =
+                clang::dyn_cast<clang::ConstantArrayType>(array);
+            fixed != nullptr && fixed->getSize().getZExtValue() <= 256) {
+            const uint64_t total = fixed->getSize().getZExtValue();
+            for (uint64_t i = 0; i < total; ++i) {
+                const std::string index = std::to_string(i);
+                emitRecordCallFieldValues(
+                    indexPlace(destination, index, element_type), element_type,
+                    invocation, point, bind);
+            }
+            return;
+        }
+        emitRecordCallFieldValues(indexPlace(destination, "*", element_type),
+                                  element_type, invocation, point, bind);
+        return;
+    }
+    if (const auto *record = canonical->getAs<clang::RecordType>()) {
+        const clang::RecordDecl *definition =
+            record->getDecl()->getDefinition();
+        if (definition == nullptr || definition->isUnion()) {
+            return;
+        }
+        for (const clang::FieldDecl *field : definition->fields()) {
+            if (typeContainsPointer(field->getType())) {
+                emitRecordCallFieldValues(fieldPlace(destination, field),
+                                          field->getType(), invocation, point,
+                                          bind);
+            }
+        }
+        return;
+    }
+    if (const auto *atomic = canonical->getAs<clang::AtomicType>()) {
+        emitRecordCallFieldValues(destination, atomic->getValueType(), invocation,
+                                  point, bind);
+    }
+}
+
+const clang::CallExpr *FactExtractorVisitor::directRecordCall(
+    const clang::Expr *expr) const {
+    if (expr == nullptr) {
+        return nullptr;
+    }
+    const clang::Expr *current = expr->IgnoreParenImpCasts();
+    for (unsigned guard = 0; guard < 16; ++guard) {
+        if (const auto *cast = clang::dyn_cast<clang::CastExpr>(current)) {
+            if (!cast->getType()->isRecordType()) {
+                return nullptr;
+            }
+            current = cast->getSubExpr()->IgnoreParenImpCasts();
+            continue;
+        }
+        if (const auto *constant =
+                clang::dyn_cast<clang::ConstantExpr>(current)) {
+            current = constant->getSubExpr()->IgnoreParenImpCasts();
+            continue;
+        }
+        break;
+    }
+    return clang::dyn_cast<clang::CallExpr>(current);
+}
+
+bool FactExtractorVisitor::discardedStatementValue(const clang::Stmt *stmt) const {
+    const clang::Stmt *current = stmt;
+    for (unsigned guard = 0; guard < 64; ++guard) {
+        const auto found = parents.find(current);
+        if (found == parents.end()) {
+            return false;
+        }
+        const clang::Stmt *parent = found->second;
+        if (clang::isa<clang::CompoundStmt>(parent) ||
+            clang::isa<clang::LabelStmt>(parent) ||
+            clang::isa<clang::AttributedStmt>(parent) ||
+            clang::isa<clang::CaseStmt>(parent) ||
+            clang::isa<clang::DefaultStmt>(parent)) {
+            return true;
+        }
+        if (const auto *branch = clang::dyn_cast<clang::IfStmt>(parent)) {
+            return branch->getCond() != current;
+        }
+        if (const auto *loop = clang::dyn_cast<clang::WhileStmt>(parent)) {
+            return loop->getCond() != current;
+        }
+        if (const auto *loop = clang::dyn_cast<clang::DoStmt>(parent)) {
+            return loop->getCond() != current;
+        }
+        if (const auto *loop = clang::dyn_cast<clang::ForStmt>(parent)) {
+            if (current == loop->getCond()) {
+                return false;
+            }
+            return current == loop->getBody() || current == loop->getInc() ||
+                   current == loop->getInit();
+        }
+        if (clang::isa<clang::SwitchStmt>(parent) ||
+            clang::isa<clang::ReturnStmt>(parent)) {
+            return false;
+        }
+        if (clang::isa<clang::CastExpr>(parent)) {
+            current = parent;
+            continue;
+        }
+        if (clang::isa<clang::ParenExpr>(parent) ||
+            clang::isa<clang::ConstantExpr>(parent)) {
+            current = parent;
+            continue;
+        }
+        if (const auto *binary =
+                clang::dyn_cast<clang::BinaryOperator>(parent)) {
+            if (binary->getOpcode() != clang::BO_Comma) {
+                return false;
+            }
+            if (binary->getLHS() == current) {
+                return true;
+            }
+            current = parent;
+            continue;
+        }
+        if (clang::isa<clang::ConditionalOperator>(parent)) {
+            current = parent;
+            continue;
+        }
+        return false;
+    }
+    return false;
+}
+
+void FactExtractorVisitor::scanDiscardedValue(const clang::Expr *expr,
+                                              Sym point) {
+    if (expr == nullptr) {
+        return;
+    }
+    const clang::Expr *current = expr->IgnoreParenImpCasts();
+    if (const auto *call = clang::dyn_cast<clang::CallExpr>(current)) {
+        if (!call->getType()->isRecordType() ||
+            !typeContainsPointer(call->getType())) {
+            return;
+        }
+        const auto found = call_invocations.find(call);
+        if (found != call_invocations.end() &&
+            discarded_calls.insert(found->second).second) {
+            facts.discarded_call.push_back({found->second, point});
+        }
+        return;
+    }
+    if (const auto *cast = clang::dyn_cast<clang::CastExpr>(current)) {
+        scanDiscardedValue(cast->getSubExpr(), point);
+        return;
+    }
+    if (const auto *constant = clang::dyn_cast<clang::ConstantExpr>(current)) {
+        scanDiscardedValue(constant->getSubExpr(), point);
+        return;
+    }
+    if (const auto *binary = clang::dyn_cast<clang::BinaryOperator>(current)) {
+        if (binary->getOpcode() == clang::BO_Comma) {
+            scanDiscardedValue(binary->getLHS(), point);
+            scanDiscardedValue(binary->getRHS(), point);
+        }
+        return;
+    }
+    if (const auto *conditional =
+            clang::dyn_cast<clang::ConditionalOperator>(current)) {
+        scanDiscardedValue(conditional->getTrueExpr(), point);
+        scanDiscardedValue(conditional->getFalseExpr(), point);
     }
 }
 
@@ -3587,6 +3796,13 @@ Sym FactExtractorVisitor::decodeExpr(const clang::Expr *expr,
         }
     } else if (const auto *member = clang::dyn_cast<clang::MemberExpr>(e)) {
         const Sym place = placeOfExpr(member);
+        if (place < 0 && !member->isArrow()) {
+            const clang::CallExpr *call = directRecordCall(member->getBase());
+            if (call != nullptr && call->getType()->isRecordType() &&
+                typeContainsPointer(call->getType())) {
+                fail(points.mid, "member access on a temporary record result");
+            }
+        }
         value = place >= 0 ? freshValue("read") : unknownValue(points.mid);
         if (place >= 0) {
             emitLoad(points.mid, place, value);
@@ -3689,6 +3905,14 @@ Sym FactExtractorVisitor::decodeExpr(const clang::Expr *expr,
                     if (source >= 0) {
                         emitAggregateTransfer(place, source, binary->getType(),
                                               points.mid, false);
+                    } else if (const clang::CallExpr *call =
+                                   directRecordCall(binary->getRHS())) {
+                        const auto found = call_invocations.find(call);
+                        if (found != call_invocations.end()) {
+                            emitRecordCallFieldValues(place, binary->getType(),
+                                                      found->second, points.mid,
+                                                      false);
+                        }
                     }
                 }
                 if (place >= 0) {
@@ -3716,6 +3940,7 @@ Sym FactExtractorVisitor::decodeExpr(const clang::Expr *expr,
             facts.sequencing.push_back({value, interner.intern("sequenced")});
         } else if (opcode == clang::BO_Comma) {
             valueOfExpr(binary->getLHS());
+            scanDiscardedValue(binary->getLHS(), points.mid);
             value = valueOfExpr(binary->getRHS());
             emitOperand(value, points.start, binary->getLHS(), 0);
             emitOperand(value, points.start, binary->getRHS(), 1);
@@ -3823,6 +4048,7 @@ Sym FactExtractorVisitor::decodeExpr(const clang::Expr *expr,
         }
         value = freshValue("call-result");
         facts.value_call.push_back({value, invocation});
+        call_invocations[call] = invocation;
     } else if (const auto *cast = clang::dyn_cast<clang::CastExpr>(e)) {
         const clang::Expr *sub = cast->getSubExpr();
         linkChild(sub, points.start);
@@ -3888,6 +4114,7 @@ Sym FactExtractorVisitor::decodeExpr(const clang::Expr *expr,
             break;
         case clang::CK_ToVoid:
             valueOfExpr(sub);
+            scanDiscardedValue(sub, points.mid);
             value = freshValue("void");
             break;
         default: {

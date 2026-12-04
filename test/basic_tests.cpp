@@ -2772,6 +2772,95 @@ TEST(LocalRecordLeaks, ReleasedRecordParameterOwnerFieldIsAccepted) {
                "void byval(struct S s) { free(s.p); }");
 }
 
+TEST(RecordResults, DroppedResultIsRejected) {
+    expectRejected("struct S { int *OWNER p; };"
+                   "struct S make(void);"
+                   "void f(void) { struct S a = make(); }",
+                   "err_leak");
+}
+
+TEST(RecordResults, DiscardedResultIsRejected) {
+    expectRejected("struct S { int *OWNER p; };"
+                   "struct S make(void);"
+                   "void f(void) { make(); }",
+                   "err_leak");
+}
+
+TEST(RecordResults, VoidCastDiscardIsRejected) {
+    expectRejected("struct S { int *OWNER p; };"
+                   "struct S make(void);"
+                   "void f(void) { (void)make(); }",
+                   "err_leak");
+}
+
+TEST(RecordResults, AssignedResultIsRejected) {
+    expectRejected("struct S { int *OWNER p; };"
+                   "struct S make(void);"
+                   "void f(void) { struct S a; a = make(); }",
+                   "err_leak");
+}
+
+TEST(RecordResults, NestedOwnerFieldIsRejected) {
+    expectRejected("struct I { int *OWNER p; };"
+                   "struct O { struct I in; };"
+                   "struct O make(void);"
+                   "void f(void) { struct O o = make(); }",
+                   "err_leak");
+}
+
+TEST(RecordResults, MemberOfTemporaryIsRejected) {
+    expectRejected("struct S { int *OWNER p; };"
+                   "struct S make(void);"
+                   "void f(void) { int *OWNER q = make().p; (void)q; }",
+                   "err_extract");
+}
+
+TEST(RecordResults, DoubleReleaseIsRejected) {
+    expectRejected("struct S { int *OWNER p; };"
+                   "struct S make(void);"
+                   "DESTROY void release(int *OWNER p);"
+                   "void f(void) { struct S a = make();"
+                   " release(a.p); release(a.p); }",
+                   "err_double_free");
+}
+
+TEST(RecordResults, ReleasedFieldsAreAccepted) {
+    expectSafe("struct S { int *OWNER p; int *OWNER q; };"
+               "struct S make(void);"
+               "DESTROY void release(int *OWNER p);"
+               "void f(void) { struct S a = make();"
+               " release(a.p); release(a.q); }");
+}
+
+TEST(RecordResults, AssignedFieldsAreAccepted) {
+    expectSafe("struct S { int *OWNER p; int *OWNER q; };"
+               "struct S make(void);"
+               "DESTROY void release(int *OWNER p);"
+               "void f(void) { struct S a; a = make();"
+               " release(a.p); release(a.q); }");
+}
+
+TEST(RecordResults, ReleasedNestedFieldIsAccepted) {
+    expectSafe("struct I { int *OWNER p; };"
+               "struct O { struct I in; };"
+               "struct O make(void);"
+               "DESTROY void release(int *OWNER p);"
+               "void f(void) { struct O o = make(); release(o.in.p); }");
+}
+
+TEST(RecordResults, PassedResultIsAccepted) {
+    expectSafe("struct S { int *OWNER p; };"
+               "struct S make(void);"
+               "void take(struct S s);"
+               "void f(void) { take(make()); }");
+}
+
+TEST(RecordResults, ReturnedResultIsAccepted) {
+    expectSafe("struct S { int *OWNER p; };"
+               "struct S make(void);"
+               "struct S forward(void) { return make(); }");
+}
+
 TEST(NestedOwner, NullStoreDischargesFieldBeforeRelease) {
     const Report report = analyzeWithSummary(
         "#include <stdlib.h>\n"
