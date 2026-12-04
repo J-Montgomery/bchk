@@ -2848,6 +2848,30 @@ TEST(RecordResults, ReleasedNestedFieldIsAccepted) {
                "void f(void) { struct O o = make(); release(o.in.p); }");
 }
 
+TEST(RecordResults, DroppedConditionalResultIsRejected) {
+    expectRejected("struct S { int *OWNER p; };"
+                   "struct S make(void);"
+                   "struct S make2(void);"
+                   "void f(int c) { struct S a = c ? make() : make2(); }",
+                   "err_leak");
+}
+
+TEST(RecordResults, ReleasedConditionalFieldIsAccepted) {
+    expectSafe("struct S { int *OWNER p; };"
+               "struct S make(void);"
+               "struct S make2(void);"
+               "DESTROY void release(int *OWNER p);"
+               "void f(int c) { struct S a = c ? make() : make2();"
+               " release(a.p); }");
+}
+
+TEST(RecordResults, ReleasedCommaResultIsAccepted) {
+    expectSafe("struct S { int *OWNER p; };"
+               "struct S make(void);"
+               "DESTROY void release(int *OWNER p);"
+               "void f(int c) { struct S a = (c, make()); release(a.p); }");
+}
+
 TEST(RecordResults, PassedResultIsAccepted) {
     expectSafe("struct S { int *OWNER p; };"
                "struct S make(void);"
