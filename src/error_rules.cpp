@@ -662,6 +662,20 @@ void buildErrorRules(Database &db, Interner &interner) {
     DL_RULE(db.query, (Place, Base),
             db.shared_view(Place) <= db.place_deref(Place, Base),
             db.shared_view(Base));
+    DL_RULE(db.query, (Deref, Slot),
+            db.owner_subtree(Deref, Slot) <= db.place_deref(Deref, Slot),
+            db.owner_place(Slot));
+    DL_RULE(db.query, (Child, Parent, Field, Slot),
+            db.owner_subtree(Child, Slot) <=
+                db.place_field(Child, Parent, Field),
+            db.owner_subtree(Parent, Slot), db.owner_place(Child));
+    DL_RULE(db.query, (Child, Parent, Index, Slot),
+            db.owner_subtree(Child, Slot) <=
+                db.place_index(Child, Parent, Index),
+            db.owner_subtree(Parent, Slot), db.owner_place(Child));
+    DL_RULE(db.query, (Child, Parent, Slot),
+            db.owner_subtree(Child, Slot) <= db.place_deref(Child, Parent),
+            db.owner_subtree(Parent, Slot));
 
     DL_RULE(db.query, (Point, Place, Value),
             db.strong_at(Point, Place) <= db.event_bind(Point, Place, Value));
@@ -841,6 +855,21 @@ void buildErrorRules(Database &db, Interner &interner) {
     DL_RULE(db.query, (Point, Place),
             db.unmoved_after(Point, Place) <= db.unmoved_before(Point, Place),
             !db.moved_target(Point, Place));
+    DL_RULE(db.query, (Call, Fn, Start, Mid, Index, Place),
+            db.unmoved_after(Mid, Place) <=
+                db.fn_call(Call, Fn, Start), db.value_point(Call, Mid),
+                db.fn_may_init(Fn, Index), db.call_store_place(Call, Index, Place),
+                db.owner_place(Place));
+    DL_RULE(db.query, (Call, Fn, Start, Mid, Index, Place),
+            db.unmoved_before(Mid, Place) <=
+                db.fn_call(Call, Fn, Start), db.value_point(Call, Mid),
+                db.fn_may_init(Fn, Index), db.call_store_place(Call, Index, Place),
+                db.owner_place(Place));
+    DL_RULE(db.query, (Call, Fn, Start, Mid, Index, Place, State),
+            db.unmoved_before(Mid, Place) <=
+                db.fn_call(Call, Fn, Start), db.value_point(Call, Mid),
+                db.fn_init(Fn, Index, State), db.call_store_place(Call, Index, Place),
+                db.owner_place(Place));
     DL_RULE(db.query, (Point, Place, Value),
             db.init_store(Point, Place) <= db.event_store(Point, Place, Value),
             db.uninit_before(Point, Place), !db.live_before(Point, Place));
@@ -1056,6 +1085,22 @@ void buildErrorRules(Database &db, Interner &interner) {
             db.consumed_mutable(Source) <=
                 db.value_cast(Value, Source, Kind, Type),
                 db.consumed_mutable(Value));
+    DL_RULE(db.query, (Value, Cond, Yes, No),
+            db.consumed_owner(Yes) <=
+                db.value_select(Value, Cond, Yes, No),
+                db.consumed_owner(Value));
+    DL_RULE(db.query, (Value, Cond, Yes, No),
+            db.consumed_owner(No) <=
+                db.value_select(Value, Cond, Yes, No),
+                db.consumed_owner(Value));
+    DL_RULE(db.query, (Value, Cond, Yes, No),
+            db.consumed_mutable(Yes) <=
+                db.value_select(Value, Cond, Yes, No),
+                db.consumed_mutable(Value));
+    DL_RULE(db.query, (Value, Cond, Yes, No),
+            db.consumed_mutable(No) <=
+                db.value_select(Value, Cond, Yes, No),
+                db.consumed_mutable(Value));
     DL_RULE(db.query, (Value, Point, Place),
             db.mutable_consumer(Value, Point) <=
                 db.event_bind(Point, Place, Value),
@@ -1129,6 +1174,16 @@ void buildErrorRules(Database &db, Interner &interner) {
                 db.assign_value(Result, Point, Place, Value),
             db.mutable_consumer(Result, Other), db.mut_borrow_place(Place),
             df::datalog::where<Point, Other>(points_differ));
+    DL_RULE(db.query, (Call, Index, ArgPlace, FieldPlace, Type, Kind, Point),
+            db.move_source(Point, FieldPlace) <=
+                db.call_arg_nonaddress(Call, Index),
+                db.call_arg_place(Call, Index, ArgPlace),
+                db.value_point(Call, Point),
+                db.place_contains(FieldPlace, ArgPlace),
+                db.owner_place(FieldPlace),
+                db.place_type(ArgPlace, Type),
+                db.type_kind(Type, Kind),
+                df::datalog::where<Kind>(is_record_kind));
     DL_RULE(db.query, (Point, Place),
             db.moved_after(Point, Place) <= db.move_source(Point, Place));
     DL_RULE(db.query, (Point, Dynamic, Slot, Base, Constant, Index),
@@ -2091,6 +2146,92 @@ void buildErrorRules(Database &db, Interner &interner) {
             db.mutable_loan(Point, Slot, Origin) <=
                 db.slot_alias(Point, Slot, Origin),
             db.mut_borrow_place(Slot));
+    DL_RULE(db.query, (Point, LoanSlot, Value, Owner, Origin, Load, Place),
+            db.shared_subtree_loan(Point, LoanSlot, Origin) <=
+                db.event_bind(Point, LoanSlot, Value), db.borrow_place(LoanSlot),
+                db.pointer_slot(LoanSlot),
+                db.event_load(Load, Place, Value),
+                db.owner_subtree(Place, Owner),
+                db.slot_alias(Point, Owner, Origin));
+    DL_RULE(db.query, (Point, LoanSlot, Value, Root, Owner, Origin, Load,
+                      Place),
+            db.shared_subtree_loan(Point, LoanSlot, Origin) <=
+                db.event_bind(Point, LoanSlot, Value), db.borrow_place(LoanSlot),
+                db.pointer_slot(LoanSlot), db.value_root(Value, Root),
+                db.event_load(Load, Place, Root),
+                db.owner_subtree(Place, Owner),
+                db.slot_alias(Point, Owner, Origin));
+    DL_RULE(db.query, (Point, LoanSlot, Value, Owner, Origin, Load, Place),
+            db.shared_subtree_loan(Point, LoanSlot, Origin) <=
+                db.event_store(Point, LoanSlot, Value),
+                db.borrow_place(LoanSlot), db.pointer_slot(LoanSlot),
+                db.event_load(Load, Place, Value),
+                db.owner_subtree(Place, Owner),
+                db.slot_alias(Point, Owner, Origin));
+    DL_RULE(db.query, (Point, LoanSlot, Value, Owner, Origin, Rhs, Load,
+                      Place),
+            db.shared_subtree_loan(Point, LoanSlot, Origin) <=
+                db.assign_value(Value, Point, LoanSlot, Rhs),
+                db.borrow_place(LoanSlot), db.pointer_slot(LoanSlot),
+                db.event_load(Load, Place, Rhs),
+                db.owner_subtree(Place, Owner),
+                db.slot_alias(Point, Owner, Origin));
+    DL_RULE(db.query, (Point, LoanSlot, Value, Root, Owner, Origin, Rhs, Load,
+                      Place),
+            db.shared_subtree_loan(Point, LoanSlot, Origin) <=
+                db.assign_value(Value, Point, LoanSlot, Rhs),
+                db.borrow_place(LoanSlot), db.pointer_slot(LoanSlot),
+                db.value_root(Rhs, Root), db.event_load(Load, Place, Root),
+                db.owner_subtree(Place, Owner),
+                db.slot_alias(Point, Owner, Origin));
+    DL_RULE(db.query, (Point, LoanSlot, Value, Owner, Origin, Load, Place),
+            db.mutable_subtree_loan(Point, LoanSlot, Origin) <=
+                db.event_bind(Point, LoanSlot, Value),
+                db.mut_borrow_place(LoanSlot), db.pointer_slot(LoanSlot),
+                db.event_load(Load, Place, Value),
+                db.owner_subtree(Place, Owner),
+                db.slot_alias(Point, Owner, Origin));
+    DL_RULE(db.query, (Point, LoanSlot, Value, Root, Owner, Origin, Load,
+                      Place),
+            db.mutable_subtree_loan(Point, LoanSlot, Origin) <=
+                db.event_bind(Point, LoanSlot, Value),
+                db.mut_borrow_place(LoanSlot), db.pointer_slot(LoanSlot),
+                db.value_root(Value, Root), db.event_load(Load, Place, Root),
+                db.owner_subtree(Place, Owner),
+                db.slot_alias(Point, Owner, Origin));
+    DL_RULE(db.query, (Point, LoanSlot, Value, Owner, Origin, Load, Place),
+            db.mutable_subtree_loan(Point, LoanSlot, Origin) <=
+                db.event_store(Point, LoanSlot, Value),
+                db.mut_borrow_place(LoanSlot), db.pointer_slot(LoanSlot),
+                db.event_load(Load, Place, Value),
+                db.owner_subtree(Place, Owner),
+                db.slot_alias(Point, Owner, Origin));
+    DL_RULE(db.query, (Point, LoanSlot, Value, Owner, Origin, Rhs, Load,
+                      Place),
+            db.mutable_subtree_loan(Point, LoanSlot, Origin) <=
+                db.assign_value(Value, Point, LoanSlot, Rhs),
+                db.mut_borrow_place(LoanSlot), db.pointer_slot(LoanSlot),
+                db.event_load(Load, Place, Rhs),
+                db.owner_subtree(Place, Owner),
+                db.slot_alias(Point, Owner, Origin));
+    DL_RULE(db.query, (Point, LoanSlot, Value, Root, Owner, Origin, Rhs, Load,
+                      Place),
+            db.mutable_subtree_loan(Point, LoanSlot, Origin) <=
+                db.assign_value(Value, Point, LoanSlot, Rhs),
+                db.mut_borrow_place(LoanSlot), db.pointer_slot(LoanSlot),
+                db.value_root(Rhs, Root), db.event_load(Load, Place, Root),
+                db.owner_subtree(Place, Owner),
+                db.slot_alias(Point, Owner, Origin));
+    DL_RULE(db.query, (Point, Slot, Origin, From),
+            db.shared_subtree_loan(Point, Slot, Origin) <=
+                db.flow_edge(From, Point),
+                db.shared_subtree_loan(From, Slot, Origin),
+                !db.strong_at(Point, Slot));
+    DL_RULE(db.query, (Point, Slot, Origin, From),
+            db.mutable_subtree_loan(Point, Slot, Origin) <=
+                db.flow_edge(From, Point),
+                db.mutable_subtree_loan(From, Slot, Origin),
+                !db.strong_at(Point, Slot));
     DL_RULE(db.query, (Point, Slot, Value, Origin),
             db.use_shared(Point, Slot, Origin) <=
                 db.event_load(Point, Slot, Value),
@@ -2155,6 +2296,18 @@ void buildErrorRules(Database &db, Interner &interner) {
                 db.flow_edge(Point, Next),
                 db.demand_mutable(Next, Slot, Origin),
                 !db.strong_at(Next, Slot));
+    DL_RULE(db.query, (Point, Slot, Value, Origin),
+            db.demand_shared(Point, Slot, Origin) <=
+                db.event_load(Point, Slot, Value), db.pointer_slot(Slot),
+                db.shared_subtree_loan(Point, Slot, Origin));
+    DL_RULE(db.query, (Point, Slot, Value, Origin),
+            db.demand_mutable(Point, Slot, Origin) <=
+                db.event_load(Point, Slot, Value), db.pointer_slot(Slot),
+                db.mutable_subtree_loan(Point, Slot, Origin));
+    DL_RULE(db.query, (Point, Slot, Place, Value, Origin),
+            db.demand_mutable(Point, Slot, Origin) <=
+                db.event_store(Point, Place, Value), db.deref_base(Place, Slot),
+                db.mutable_subtree_loan(Point, Slot, Origin));
     DL_RULE(db.query, (Point, Place, Value),
             db.generation(Point, Place) <= db.event_bind(Point, Place, Value),
             db.uninit_value(Value));
@@ -2248,6 +2401,69 @@ void buildErrorRules(Database &db, Interner &interner) {
             db.mutable_loan(Before, LoanSlot, Origin),
             db.demand_mutable(Point, LoanSlot, Origin),
             db.slot_name(Slot, Name));
+    DL_RULE(db.query, (Point, Slot, Before, Origin, LoanSlot, Name),
+            db.err_borrow_moved(Point, Name) <= db.move_source(Point, Slot),
+            db.owner_place(Slot), db.flow_edge(Before, Point),
+            db.slot_alias(Before, Slot, Origin),
+            db.shared_subtree_loan(Before, LoanSlot, Origin),
+            db.demand_shared(Point, LoanSlot, Origin),
+            db.slot_name(Slot, Name));
+    DL_RULE(db.query, (Point, Slot, Before, Origin, LoanSlot, Name),
+            db.err_borrow_moved(Point, Name) <= db.move_source(Point, Slot),
+            db.owner_place(Slot), db.flow_edge(Before, Point),
+            db.slot_alias(Before, Slot, Origin),
+            db.mutable_subtree_loan(Before, LoanSlot, Origin),
+            db.demand_mutable(Point, LoanSlot, Origin),
+            db.slot_name(Slot, Name));
+    DL_RULE(db.query, (Point, Place, Value, Owner, Origin, LoanSlot, Before,
+                      Name),
+            db.err_borrow_moved(Point, Name) <=
+                db.event_store(Point, Place, Value), db.owner_place(Place),
+                db.owner_subtree(Place, Owner), db.flow_edge(Before, Point),
+                db.slot_alias(Before, Owner, Origin),
+                db.shared_subtree_loan(Before, LoanSlot, Origin),
+                db.demand_shared(Point, LoanSlot, Origin),
+                db.slot_name(Place, Name));
+    DL_RULE(db.query, (Point, Place, Value, Owner, Origin, LoanSlot, Before,
+                      Name),
+            db.err_borrow_moved(Point, Name) <=
+                db.event_store(Point, Place, Value), db.owner_place(Place),
+                db.owner_subtree(Place, Owner), db.flow_edge(Before, Point),
+                db.slot_alias(Before, Owner, Origin),
+                db.mutable_subtree_loan(Before, LoanSlot, Origin),
+                db.demand_mutable(Point, LoanSlot, Origin),
+                db.slot_name(Place, Name));
+    DL_RULE(db.query, (Point, Deref, Slot, Place, Value, Before, Origin,
+                      LoanSlot, Name),
+            db.err_borrow_moved(Point, Name) <=
+                db.event_store(Point, Deref, Value), db.place_deref(Deref, Slot),
+                db.address_holds(Point, Slot, Place), db.owner_place(Place),
+                !db.address_multi(Point, Slot), !db.address_unknown(Point, Slot),
+                db.flow_edge(Before, Point),
+                db.slot_alias(Before, Place, Origin),
+                db.shared_subtree_loan(Before, LoanSlot, Origin),
+                db.demand_shared(Point, LoanSlot, Origin),
+                db.slot_name(Place, Name));
+    DL_RULE(db.query, (Point, Deref, Slot, Place, Value, Before, Origin,
+                      LoanSlot, Name),
+            db.err_borrow_moved(Point, Name) <=
+                db.event_store(Point, Deref, Value), db.place_deref(Deref, Slot),
+                db.address_holds(Point, Slot, Place), db.owner_place(Place),
+                !db.address_multi(Point, Slot), !db.address_unknown(Point, Slot),
+                db.flow_edge(Before, Point),
+                db.slot_alias(Before, Place, Origin),
+                db.mutable_subtree_loan(Before, LoanSlot, Origin),
+                db.demand_mutable(Point, LoanSlot, Origin),
+                db.slot_name(Place, Name));
+    DL_RULE(db.query, (Point, Place, Value, Origin, LoanSlot, Slot, Name),
+            db.err_mut_conflict(Point, Name) <=
+                db.event_load(Point, Place, Value),
+                db.mutable_loan(Point, LoanSlot, Origin),
+                db.under_deref(Place, Slot),
+                db.slot_alias(Point, Slot, Origin),
+                db.demand_mutable(Point, LoanSlot, Origin),
+                df::datalog::where<Slot, LoanSlot>(points_differ),
+                db.slot_name(Slot, Name));
 
     DL_RULE(db.query, (Mid, EffectPlace, Origin, LoanSlot, Name),
             db.err_mut_conflict(Mid, Name) <=
@@ -2661,6 +2877,12 @@ void buildErrorRules(Database &db, Interner &interner) {
                 db.event_store(Point, Place, Value),
             db.deref_base(Place, Base), db.owner_place(Base),
             !db.init_store(Point, Place),
+            db.slot_name(Base, Name));
+    DL_RULE(db.query, (Point, Name, Place, Value, Base),
+            db.err_owner_write(Point, Name) <=
+                db.event_store(Point, Place, Value),
+            db.deref_base(Place, Base), db.mut_borrow_place(Base),
+            db.owner_place(Place), !db.init_store(Point, Place),
             db.slot_name(Base, Name));
     DL_RULE(db.query, (Point, Name, Place, Value, Base, Origin, LoanSlot),
             db.err_mut_conflict(Point, Name) <=

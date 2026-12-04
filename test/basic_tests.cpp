@@ -1030,9 +1030,10 @@ TEST(OwnershipRoots, NullingOwnedFieldLosesRoot) {
                    "err_lost_root");
 }
 
-TEST(OwnershipRoots, InitializingUninitializedFieldIsAccepted) {
-    expectSafe("struct N { struct N *OWNER next; };"
-               "void init(struct N *MUT_BORROW v) { v->next = 0; }");
+TEST(OwnershipRoots, InitializingUnknownOwnerFieldIsRejected) {
+    expectRejected("struct N { struct N *OWNER next; };"
+                   "void init(struct N *MUT_BORROW v) { v->next = 0; }",
+                   "err_owner_write");
 }
 
 TEST(CallBoundary, PartialAddressArgumentIsRejected) {
@@ -1863,4 +1864,227 @@ TEST(FreshAllocation, MoveOnOnePathDoesNotDischargeAnOwnerOnAnother) {
                    " else { c->next = alloc(sizeof *c->next); }"
                    " release(c); }",
                    "err_nested_owner");
+}
+
+TEST(LinearityAudit, RecordInitializerMovesOwnerField) {
+    expectRejected("struct S { void *OWNER p; };"
+                   "void *OWNER alloc(unsigned long n);"
+                   "DESTROY void release(void *OWNER p);"
+                   "void f(void) { struct S a = {alloc(1)}; struct S b = a;"
+                   " release(a.p); (void)b; }",
+                   "err_double_handoff");
+}
+
+TEST(LinearityAudit, RecordInitializerTargetOwnsOwnerField) {
+    expectSafe("struct S { void *OWNER p; };"
+               "void *OWNER alloc(unsigned long n);"
+               "DESTROY void release(void *OWNER p);"
+               "void f(void) { struct S a = {alloc(1)}; struct S b = a;"
+               " release(b.p); }");
+}
+
+TEST(LinearityAudit, CompoundLiteralCopyMovesOwnerField) {
+    expectRejected("struct S { void *OWNER p; };"
+                   "void *OWNER alloc(unsigned long n);"
+                   "DESTROY void release(void *OWNER p);"
+                   "void f(void) { struct S a = {alloc(1)};"
+                   " struct S b = (struct S){ .p = a.p };"
+                   " release(a.p); (void)b; }",
+                   "err_double_handoff");
+}
+
+TEST(LinearityAudit, CompoundLiteralTargetOwnsOwnerField) {
+    expectSafe("struct S { void *OWNER p; };"
+               "void *OWNER alloc(unsigned long n);"
+               "DESTROY void release(void *OWNER p);"
+               "void f(void) { struct S a = {alloc(1)};"
+               " struct S b = (struct S){ .p = a.p };"
+               " release(b.p); }");
+}
+
+TEST(LinearityAudit, CompoundLiteralAssignmentMovesOwnerField) {
+    expectRejected("struct S { void *OWNER p; };"
+                   "void *OWNER alloc(unsigned long n);"
+                   "DESTROY void release(void *OWNER p);"
+                   "void f(void) { struct S a = {alloc(1)}; struct S b;"
+                   " b = (struct S){ .p = a.p };"
+                   " release(a.p); (void)b; }",
+                   "err_double_handoff");
+}
+
+TEST(LinearityAudit, ReturnedRecordTransfersOwnerField) {
+    expectSafe("struct S { void *OWNER p; };"
+               "void *OWNER alloc(unsigned long n);"
+               "DESTROY void release(void *OWNER p);"
+               "struct S f(void) { struct S a = {alloc(1)}; return a; }"
+               "void g(void) { struct S b = f(); release(b.p); }");
+}
+
+TEST(LinearityAudit, RecordArgumentCopyMovesOwnerField) {
+    expectRejected("struct S { void *OWNER p; };"
+                   "void *OWNER alloc(unsigned long n);"
+                   "DESTROY void release(void *OWNER p);"
+                   "struct S f(struct S a) { return a; }"
+                   "void g(void) { struct S a = {alloc(1)};"
+                   " struct S b = f(a); release(a.p); (void)b; }",
+                   "err_double_handoff");
+}
+
+TEST(LinearityAudit, ByteCopyOfOwnerPointerIsRejected) {
+    const Report report = analyzeWithSummary(
+        "#include <string.h>\n"
+        "void *OWNER alloc(unsigned long n);"
+        "DESTROY void release(void *OWNER p);"
+        "void f(void) { void *OWNER p = alloc(1); void *q = 0;"
+        " memcpy(&q, &p, sizeof p); (void)q; release(p); }",
+        "#include <string.h>\n"
+        "void *BORROW memcpy(void *MUT_BORROW dest LIFETIME_BOUND(return),"
+        " const void *BORROW src, unsigned long n) BYTE_COPY(dest, src, n);",
+        "auditbcopyptr");
+    EXPECT_TRUE(relationPresent(report, "err_byte_copy"));
+}
+
+TEST(LinearityAudit, ByteCopyOfOwnerRecordIsRejected) {
+    const Report report = analyzeWithSummary(
+        "#include <string.h>\n"
+        "struct S { void *OWNER p; };"
+        "void *OWNER alloc(unsigned long n);"
+        "DESTROY void release(void *OWNER p);"
+        "void f(void) { struct S a = {alloc(1)}; struct S b;"
+        " memmove(&b, &a, sizeof a); release(b.p); }",
+        "#include <string.h>\n"
+        "void *BORROW memmove(void *MUT_BORROW dest LIFETIME_BOUND(return),"
+        " const void *BORROW src, unsigned long n) BYTE_COPY(dest, src, n);",
+        "auditbcopyrec");
+    EXPECT_TRUE(relationPresent(report, "err_byte_copy"));
+}
+
+TEST(LinearityAudit, UnionWithOwnerAndOtherMemberIsRejected) {
+    expectRejected("union U { int *OWNER p; long n; };", "err_banned_decl");
+}
+
+TEST(LinearityAudit, PointerIntegerRoundTripIsRejected) {
+    expectRejected("void *OWNER alloc(unsigned long n);"
+                   "DESTROY void release(void *OWNER p);"
+                   "void f(void) { void *OWNER p = alloc(1);"
+                   " unsigned long v = (unsigned long)p;"
+                   " void *OWNER q = (void *)v;"
+                   " release(p); release(q); }",
+                   "err_cast");
+}
+
+TEST(LinearityAudit, OwnerVariadicArgumentIsRejected) {
+    expectRejected("int reg(int n, ...);"
+                   "void f(void *OWNER p) { reg(1, p); }",
+                   "err_variadic_arg");
+}
+
+TEST(LinearityAudit, OwnerArgumentToInvokeIsMoved) {
+    expectRejected("void *OWNER alloc(unsigned long n);"
+                   "DESTROY void release(void *OWNER p);"
+                   "typedef void (*cb_t)(void *OWNER p);"
+                   "void run(cb_t cb, void *OWNER p) INVOKE(0);"
+                   "static void h(void *OWNER p) { release(p); }"
+                   "void f(void) { void *OWNER p = alloc(1);"
+                   " run(h, p); release(p); }",
+                   "err_double_handoff");
+}
+
+TEST(LinearityAudit, GlobalOwnerMoveMustBeRestored) {
+    expectRejected("int *OWNER g;"
+                   "void f(void) { int *OWNER p = g; (void)p; }",
+                   "err_global_poststate");
+}
+
+TEST(LinearityAudit, ConditionalOwnerArgumentsAreBothMoved) {
+    expectRejected("void *OWNER alloc(unsigned long n);"
+                   "DESTROY void release(void *OWNER p);"
+                   "void take(void *OWNER p);"
+                   "void f(int c) { void *OWNER p = alloc(1);"
+                   " void *OWNER q = alloc(1); take(c ? p : q);"
+                   " release(p); }",
+                   "err_double_handoff");
+}
+
+TEST(LinearityAudit, OwnerFieldStoreThroughBorrowIsRejected) {
+    expectRejected("struct S { void *OWNER p; };"
+                   "void *OWNER alloc(unsigned long n);"
+                   "DESTROY void release(void *OWNER p);"
+                   "void f(struct S *MUT_BORROW s, void *OWNER p)"
+                   " { s->p = p; }"
+                   "void g(void) { struct S a = {alloc(1)};"
+                   " void *OWNER q = alloc(1); f(&a, q); release(a.p); }",
+                   "err_owner_write");
+}
+
+TEST(LinearityAudit, MayInitAfterMoveLeaksTheInitializedOwner) {
+    expectRejected("void *OWNER alloc(unsigned long n);"
+                   "DESTROY void release(void *OWNER p);"
+                   "void maybe(void *OWNER *MUT_BORROW out) MAY_INIT(out);"
+                   "void f(void) { void *OWNER p = alloc(1);"
+                   " release(p); maybe(&p); }",
+                   "err_leak");
+}
+
+TEST(LinearityAudit, IndirectRebindOfMutableBorrowIsRejected) {
+    expectRejected("void *OWNER alloc(unsigned long n);"
+                   "DESTROY void release(void *OWNER p);"
+                   "int use(int *OWNER p);"
+                   "void f(void) { int *OWNER x = alloc(1);"
+                   " int *OWNER y = 0;"
+                   " int *OWNER *MUT_BORROW pp = &x;"
+                   " int *OWNER *MUT_BORROW *MUT_BORROW qq = &pp;"
+                   " release(x); *qq = &y; *pp = alloc(2); (void)use(x); }",
+                   "err_mut_conflict");
+}
+
+TEST(SubtreeLoans, BorrowOfOwnerFieldBlocksMoveOfOwner) {
+    expectRejected("struct N { struct N *OWNER next; };"
+                   "void f(struct N *OWNER a) {"
+                   " struct N *MUT_BORROW c = a->next; c->next = a; }",
+                   "err_borrow_moved");
+}
+
+TEST(SubtreeLoans, UseAfterReleaseThroughFieldBorrowIsRejected) {
+    expectRejected("struct N { struct N *OWNER next; };"
+                   "DESTROY void n_free(struct N *OWNER n);"
+                   "void f(struct N *OWNER a) {"
+                   " struct N *BORROW c = a->next; n_free(a); (void)c->next; }",
+                   "err_borrow_moved");
+}
+
+TEST(SubtreeLoans, BorrowThatEndsBeforeReleaseIsAccepted) {
+    expectSafe("struct N { struct N *OWNER next; };"
+               "DESTROY void n_free(struct N *OWNER n);"
+               "void use(struct N *BORROW x);"
+               "void f(struct N *OWNER a) {"
+               " struct N *BORROW c = a->next; use(c); n_free(a); }");
+}
+
+TEST(SubtreeLoans, DirectReadThroughOwnerAliasIsRejected) {
+    expectRejected("void *OWNER alloc(unsigned long n);"
+                   "DESTROY void release(void *OWNER p);"
+                   "void f(void) { int *OWNER x = alloc(1);"
+                   " int *MUT_BORROW p = x; int v = *x; *p = 1;"
+                   " (void)v; release(x); }",
+                   "err_mut_conflict");
+}
+
+TEST(SubtreeLoans, ReplacingOwnerOnPathIsRejected) {
+    expectRejected("struct N { struct N *OWNER next; };"
+                   "void use(struct N *BORROW c);"
+                   "void f(struct N *OWNER a, struct N *OWNER b) {"
+                   " struct N *BORROW c = a->next->next;"
+                   " a->next = b; use(c); }",
+                   "err_borrow_moved");
+}
+
+TEST(SubtreeLoans, ReplacingOwnerThroughBorrowIsRejected) {
+    expectRejected("struct N { struct N *OWNER next; };"
+                   "void use(struct N *BORROW c);"
+                   "void f(struct N *OWNER a, struct N *OWNER b) {"
+                   " struct N *BORROW c = a->next;"
+                   " struct N *OWNER *MUT_BORROW pp = &a;"
+                   " *pp = b; use(c); }",
+                   "err_borrow_moved");
 }

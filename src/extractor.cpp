@@ -3062,12 +3062,18 @@ Sym FactExtractorVisitor::orderChildExpr(const clang::Expr *child,
     if (const auto *list = clang::dyn_cast<clang::InitListExpr>(stripped)) {
         return orderInitializerTree(list, previous);
     }
+    const clang::Expr *target = child;
     const Points *points = lookupPoints(child);
+    if (points == nullptr && stripped != child) {
+        target = stripped;
+        points = lookupPoints(stripped);
+    }
     if (points == nullptr) {
         return previous;
     }
-    orderExpr(child);
-    if (cfg_stmts != nullptr && cfg_stmts->find(child) != cfg_stmts->end()) {
+    orderExpr(target);
+    if (cfg_stmts != nullptr &&
+        cfg_stmts->find(target) != cfg_stmts->end()) {
         return previous;
     }
     addEval(previous, points->start);
@@ -3579,6 +3585,10 @@ Sym FactExtractorVisitor::decodeExpr(const clang::Expr *expr,
             }
             if (address_of && arg_place >= 0) {
                 materializeFields(arg_place, arg->getType()->getPointeeType());
+            }
+            if (!address_of && arg_place >= 0 &&
+                arg->getType()->isRecordType()) {
+                materializeFields(arg_place, arg->getType());
             }
             linkChild(arg, points.start);
         }

@@ -243,6 +243,9 @@
     X(indexed_path, 2)                                                         \
     X(deref_base, 2)                                                           \
     X(under_deref, 2)                                                          \
+    X(owner_subtree, 2)                                                        \
+    X(shared_subtree_loan, 3)                                                  \
+    X(mutable_subtree_loan, 3)                                                 \
     X(union_place, 1)                                                          \
     X(union_view, 2)                                                           \
     X(place_within, 2)                                                         \
