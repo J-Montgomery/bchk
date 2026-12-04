@@ -2737,3 +2737,296 @@ TEST(Catalog, Ret017BorrowOutParameter) {
                    " int v = *r; (void)v; }",
                    "err_uaf");
 }
+
+TEST(Catalog, Glob005OverlappingReturnedLoans) {
+    expectRejected("int g_val;"
+                   "GLOBALS(returns(g_val)) int *MUT_BORROW slot(void)"
+                   " { return &g_val; }"
+                   "void f(void) { int *MUT_BORROW a = slot();"
+                   " int *MUT_BORROW b = slot(); *a = 1; *b = 2; }",
+                   "err_mut_conflict");
+}
+
+TEST(Catalog, Glob006ArgumentStoredIntoGlobal) {
+    expectSafe("int *BORROW g_last;"
+               "void cache(int *BORROW p LIFETIME_BOUND(g_last))"
+               " { g_last = p; }"
+               "int s;"
+               "void ok(void) { cache(&s); }");
+    expectSafe("int *BORROW g_last;"
+               "void cache(int *BORROW p LIFETIME_BOUND(g_last))"
+               " { g_last = p; }"
+               "void reset(void) { int x = 0; cache(&x); g_last = 0; }");
+    expectRejected("int *BORROW g_last;"
+                   "void cache(int *BORROW p LIFETIME_BOUND(g_last))"
+                   " { g_last = p; }"
+                   "void bad(void) { int x = 0; cache(&x); }",
+                   "err_dangling_borrow");
+}
+
+TEST(Catalog, Glob007StoreIntoGlobalWithoutBound) {
+    expectRejected("int *BORROW g_last;"
+                   "void cache(int *BORROW p) { g_last = p; }"
+                   "void bad(void) { int x = 0; cache(&x); }",
+                   "err_dangling_borrow");
+    expectRejected("int *BORROW g_last; int g_other;"
+                   "void cache(int *BORROW p LIFETIME_BOUND(g_other));"
+                   "void cache(int *BORROW p) { g_last = p; }"
+                   "void bad(void) { int x = 0; cache(&x); }",
+                   "err_bound_uncovered");
+}
+
+TEST(Catalog, Glob010RecursiveEffectsAreAccepted) {
+    expectSafe("int counter;"
+               "GLOBALS(writes(counter)) void bump(void) { counter++; }"
+               "void outer(void) { bump(); }");
+    expectSafe("int counter;"
+               "GLOBALS(writes(counter)) void rec(int n)"
+               " { if (n) { counter++; rec(n - 1); } }");
+    expectSafe("int counter;"
+               "void m1(int n); void m2(int n);"
+               "void m1(int n) { if (n) { counter++; m2(n - 1); } }"
+               "void m2(int n) { if (n) { counter++; m1(n - 1); } }");
+}
+
+TEST(Catalog, Glob011RedeclarationEffectMismatch) {
+    expectRejected("int counter;"
+                   "GLOBALS(reads(counter)) void bump(void);"
+                   "GLOBALS(writes(counter)) void bump(void) { counter++; }",
+                   "err_contract_mismatch");
+}
+
+TEST(Catalog, Glob012InvalidEffectItems) {
+    expectRejected("int n; GLOBALS(reads(missing)) void a(void);",
+                   "err_extract");
+    expectRejected("int n; GLOBALS(drops(n)) void b(void);", "err_extract");
+    expectRejected("void c(int x) GLOBALS(reads(x));", "err_extract");
+}
+
+TEST(Catalog, Glob014StaticLocalReturnIsRejected) {
+    expectRejected("GLOBALS(returns(buf)) char *BORROW fmt(int v)"
+                   " { static char buf[16]; buf[0] = (char)v; return buf; }"
+                   "void f(void) { char *BORROW a = fmt(1);"
+                   " char *BORROW b = fmt(2); char c = a[0];"
+                   " (void)c; (void)b; }",
+                   "err_effect_uncovered");
+    expectRejected("GLOBALS(returns(buf), writes(buf))"
+                   " char *BORROW fmt(int v)"
+                   " { static char buf[16]; buf[0] = (char)v; return buf; }"
+                   "void f(void) { char *BORROW a = fmt(1);"
+                   " char *BORROW b = fmt(2); char c = a[0];"
+                   " (void)c; (void)b; }",
+                   "err_mut_conflict");
+}
+
+TEST(Catalog, Glob016OpaqueGroupCallsConflict) {
+    expectRejected("GLOBALS(writes(@cache)) void cache_put(int v);"
+                   "GLOBALS(returns(@cache)) const int *BORROW cache_get(void);"
+                   "void f(void) { const int *BORROW p = cache_get();"
+                   " cache_put(1); int v = *p; (void)v; }",
+                   "err_mut_conflict");
+}
+
+TEST(Catalog, Glob018GlobalOwnerAtProgramEndIsAccepted) {
+    expectSafe("void *OWNER malloc(unsigned long n);"
+               "int *OWNER g_buf;"
+               "int main(void) { g_buf = malloc(16); return 0; }");
+}
+
+TEST(Catalog, Glob020ParentChildOverlap) {
+    expectRejected("struct In { int x; int y; };"
+                   "struct State { struct In a; int b; } g_state;"
+                   "GLOBALS(writes(g_state.a)) void set_a(void);"
+                   "void f(void) { struct State *BORROW w = &g_state;"
+                   " set_a(); int v = w->b; (void)v; }",
+                   "err_mut_conflict");
+    expectRejected("struct In { int x; int y; };"
+                   "struct State { struct In a; int b; } g_state;"
+                   "GLOBALS(reads(g_state.a.x)) int get_ax(void);"
+                   "void g(void) { int *MUT_BORROW px = &g_state.a.x;"
+                   " int v = get_ax(); *px = 1; (void)v; }",
+                   "err_mut_conflict");
+}
+
+TEST(Catalog, Glob022WholeObjectOperations) {
+    expectRejected("struct State { int a; int b; } g_state;"
+                   "GLOBALS(reads(g_state.a)) int copy(void)"
+                   " { struct State c = g_state; return c.a; }",
+                   "err_effect_uncovered");
+    expectRejected("void *BORROW memset(void *MUT_BORROW dest"
+                   " LIFETIME_BOUND(return), int value, unsigned long n)"
+                   " BYTE_FILL(dest, value, n);"
+                   "struct State { int a; int b; } g_state;"
+                   "GLOBALS(writes(g_state.a)) void wipe(void)"
+                   " { memset(&g_state, 0, sizeof g_state); }",
+                   "err_effect_uncovered");
+    expectRejected("struct State { int a; int b; } g_state;"
+                   "void use(struct State *BORROW s);"
+                   "GLOBALS(reads(g_state.a)) void pass(void)"
+                   " { use(&g_state); }",
+                   "err_effect_uncovered");
+}
+
+TEST(Catalog, Glob023ArrayMemberEffects) {
+    expectSafe("struct State { int arr[8]; } g_state;"
+               "GLOBALS(writes(g_state.arr[3])) void set3(void)"
+               " { g_state.arr[3] = 1; }");
+    expectSafe("struct State { int arr[8]; } g_state;"
+               "GLOBALS(writes(g_state.arr[*])) void setany(int i)"
+               " { g_state.arr[i] = 1; }");
+    expectRejected("struct State { int arr[8]; } g_state;"
+                   "GLOBALS(writes(g_state.arr[3])) void seti(int i)"
+                   " { g_state.arr[i] = 1; }",
+                   "err_effect_uncovered");
+    expectRejected("struct State { int arr[8]; } g_state;"
+                   "GLOBALS(writes(g_state.arr[*])) void setany(int i);"
+                   "void f(void) { int *MUT_BORROW p = &g_state.arr[1];"
+                   " setany(0); *p = 2; }",
+                   "err_mut_conflict");
+}
+
+TEST(Catalog, Glob025AnonymousMemberEffect) {
+    expectSafe("struct State { struct { int a; int b; }; int c; } g_state;"
+               "GLOBALS(writes(g_state.a)) void set_a(void)"
+               " { g_state.a = 1; }");
+}
+
+TEST(Catalog, Glob026InvalidMemberPaths) {
+    const std::string def =
+        "struct State { int a; int arr[4]; int *BORROW p; } g_state;";
+    expectRejected(def + "GLOBALS(reads(g_state.missing)) void a(void);",
+                   "err_extract");
+    expectRejected(def + "GLOBALS(reads(g_state->a)) void b(void);",
+                   "err_extract");
+    expectRejected(def + "GLOBALS(reads(g_state.a[0])) void c(void);",
+                   "err_extract");
+    expectRejected(def + "GLOBALS(reads(g_state.arr[9])) void d(void);",
+                   "err_extract");
+    expectRejected(def + "GLOBALS(reads(g_state.p.x)) void e(void);",
+                   "err_extract");
+}
+
+TEST(Catalog, Glob027MemberDropInvalidatesLoan) {
+    expectRejected("void *OWNER malloc(unsigned long n);"
+                   "void free(void *OWNER p);"
+                   "struct State { int *OWNER buf; int n; } g_state;"
+                   "GLOBALS(drops(g_state.buf)) void reset(void)"
+                   " { free(g_state.buf); g_state.buf = 0; }"
+                   "void f(void) { g_state.buf = malloc(16);"
+                   " int *BORROW b = g_state.buf; reset();"
+                   " int w = *b; (void)w; }",
+                   "err_mut_conflict");
+    expectSafe("void free(void *OWNER p);"
+               "struct State { int *OWNER buf; int n; } g_state;"
+               "GLOBALS(drops(g_state.buf)) void reset(void)"
+               " { free(g_state.buf); g_state.buf = 0; }"
+               "void g(void) { int *BORROW pn = &g_state.n; reset();"
+               " int v = *pn; (void)v; }");
+}
+
+TEST(Catalog, Glob028ReturnedMemberLoan) {
+    const std::string base =
+        "struct State { int a; int b; } g_state;"
+        "GLOBALS(returns(g_state.a)) int *BORROW get_a(void)"
+        " { return &g_state.a; }";
+    expectSafe(base +
+               "GLOBALS(writes(g_state.b)) void set_b(void);"
+               "void f(void) { int *BORROW r = get_a(); set_b();"
+               " int v = *r; (void)v; }");
+    expectRejected(base +
+                   "GLOBALS(writes(g_state.a)) void set_a(void);"
+                   "void g(void) { int *BORROW r = get_a(); set_a();"
+                   " int v = *r; (void)v; }",
+                   "err_mut_conflict");
+}
+
+TEST(Catalog, Glob029RedeclarationMemberPathMismatch) {
+    expectRejected("struct State { int a; int b; } g_state;"
+                   "GLOBALS(writes(g_state.a)) void set_a(void);"
+                   "GLOBALS(writes(g_state.b)) void set_a(void)"
+                   " { g_state.b = 1; }",
+                   "err_contract_mismatch");
+}
+
+TEST(Catalog, Glob030OverlappingItemsAreNormalized) {
+    expectSafe("struct State { int a; int b; } g_state;"
+               "GLOBALS(reads(g_state), writes(g_state.a)) void f(void);");
+}
+
+TEST(Catalog, Glob031OpaqueGroupMemberPath) {
+    expectRejected("GLOBALS(writes(@cache.count)) void cache_put(int v);",
+                   "err_extract");
+}
+
+TEST(Catalog, Glob032StaticLocalAndBlockExternPaths) {
+    expectSafe("GLOBALS(returns(st.buf)) char *BORROW name(void)"
+               " { static struct { char buf[8]; int n; } st;"
+               " return st.buf; }");
+    expectSafe("struct State { int a; int b; } g_state;"
+               "GLOBALS(writes(g_state.a)) void set_a(void)"
+               " { extern struct State g_state; g_state.a = 1; }");
+}
+
+TEST(Catalog, Glob033GlobalLoanLiveness) {
+    const std::string peek =
+        "int *BORROW g_ptr;"
+        "GLOBALS(reads(g_ptr)) int peek(void) { return *g_ptr; }";
+    expectSafe(peek +
+               "void ok(void) { int x = 1; g_ptr = &x; int v = peek();"
+               " g_ptr = 0; (void)v; }");
+    expectSafe("int *BORROW g_ptr;"
+               "void other(void);"
+               "void quiet(void) { int x = 1; g_ptr = &x; other();"
+               " g_ptr = 0; }");
+    expectRejected("int *BORROW g_ptr;"
+                   "void leak(void) { int x = 1; g_ptr = &x; }",
+                   "err_static_borrow_esc");
+}
+
+TEST(Catalog, Glob033GlobalLoanEndsWithFrameObject) {
+    const std::string peek =
+        "int *BORROW g_ptr;"
+        "GLOBALS(reads(g_ptr)) int peek(void) { return *g_ptr; }";
+    expectRejected(peek +
+                       "void block(void) { { int x = 1; g_ptr = &x; }"
+                       " int v = peek(); g_ptr = 0; (void)v; }",
+                   "err_static_borrow_esc");
+    expectRejected(peek +
+                       "void loop(int n) { int v = 0;"
+                       " for (int i = 0; i < n; i++) { int x = i;"
+                       " if (i == 0) g_ptr = &x; v += peek(); }"
+                       " g_ptr = 0; (void)v; }",
+                   "err_static_borrow_esc");
+    expectRejected("struct S { int a; int b; };"
+                   "int *BORROW g_ptr;"
+                   "void field(void) { struct S s = {0}; g_ptr = &s.a; }",
+                   "err_static_borrow_esc");
+}
+
+TEST(Catalog, Glob033CalleeCopyOfGlobalLoanIsRejected) {
+    expectRejected("int *BORROW g_ptr;"
+                   "int *BORROW h_ptr;"
+                   "GLOBALS(reads(g_ptr), writes(h_ptr)) void copy(void)"
+                   " { h_ptr = g_ptr; }"
+                   "void f(void) { int x = 1; g_ptr = &x; copy(); g_ptr = 0; }",
+                   "err_static_borrow_esc");
+    expectRejected("int *BORROW g_ptr;"
+                   "GLOBALS(reads(g_ptr)) int *BORROW get(void);"
+                   "void f(void) { int x = 1; g_ptr = &x; int *BORROW r = get();"
+                   " g_ptr = 0; (void)r; }",
+                   "err_static_borrow_esc");
+}
+
+TEST(Catalog, Glob034MayWriteCallKeepsLoan) {
+    expectRejected("int *BORROW g_ptr;"
+                   "GLOBALS(writes(g_ptr)) void maybe_clear(int c)"
+                   " { if (c) g_ptr = 0; }"
+                   "void f(int c) { int x = 1; g_ptr = &x; maybe_clear(c); }",
+                   "err_static_borrow_esc");
+}
+
+TEST(Catalog, Glob035OwnerReturnsContract) {
+    expectRejected("int *OWNER g;"
+                   "GLOBALS(returns(g)) int *OWNER duplicate(void);",
+                   "err_effect_conflict");
+}

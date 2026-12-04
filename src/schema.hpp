@@ -41,6 +41,7 @@
     X(knr_promoted, 2)                                                         \
     X(fn_lifetime_bound, 3)                                                    \
     X(fn_global_effect, 3)                                                     \
+    X(fn_decl_global_effect, 4)                                                \
     X(fn_destroy, 1)                                                           \
     X(fn_enters, 1)                                                            \
     X(fn_exits, 1)                                                             \
@@ -159,6 +160,10 @@
     X(declared_write, 2)                                                       \
     X(declared_drop, 2)                                                        \
     X(declared_return, 2)                                                      \
+    X(declared_kill, 2)                                                        \
+    X(declared_effect, 2)                                                      \
+    X(decl_effect_shared, 5)                                                   \
+    X(decl_has_effect, 2)                                                      \
     X(inferred_read, 2)                                                        \
     X(inferred_write, 2)                                                       \
     X(inferred_drop, 2)                                                        \
@@ -250,6 +255,7 @@
     X(union_place, 1)                                                          \
     X(union_view, 2)                                                           \
     X(place_within, 2)                                                         \
+    X(read_reach, 2)                                                           \
     X(place_pointee_role, 2)                                                   \
     X(shared_view, 1)                                                          \
     X(caller_place, 1)                                                         \

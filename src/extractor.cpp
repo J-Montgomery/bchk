@@ -375,7 +375,8 @@ class FactExtractorVisitor
     Sym resolveTarget(const PendingAnnotation &pending,
                       std::string_view target);
     Sym resolveGlobalPath(const PendingAnnotation &pending,
-                          std::string_view path);
+                          std::string_view path,
+                          clang::QualType *outType = nullptr);
 
     Sym mintPoint(std::string_view label, const Stmt *stmt, bool start);
     Sym declPoint(const clang::Decl *decl, std::string_view label);
@@ -1758,6 +1759,10 @@ Points FactExtractorVisitor::declaratorPoints(const VarDecl *vd) {
     facts.point.push_back({points.mid});
     facts.point_phase.push_back({points.start, interner.intern("start")});
     facts.point_phase.push_back({points.mid, interner.intern("mid")});
+    if (current_fn_sym >= 0) {
+        facts.point_fn.push_back({points.start, current_fn_sym});
+        facts.point_fn.push_back({points.mid, current_fn_sym});
+    }
     recordLoc(points.start, vd->getSourceRange());
     recordLoc(points.mid, vd->getSourceRange());
     facts.cfg_edge.push_back({points.start, points.mid});
@@ -4164,11 +4169,23 @@ void FactExtractorVisitor::parseGlobals(const PendingAnnotation &entry) {
             fail(entry.point, "unknown globals effect " + kind);
             continue;
         }
-        const Sym place = resolveGlobalPath(entry, path);
+        clang::QualType resolved_type;
+        const Sym place = resolveGlobalPath(entry, path, &resolved_type);
         if (place >= 0) {
             facts.fn_global_effect.push_back(
                 {fn, interner.intern(kind), place});
+            facts.fn_decl_global_effect.push_back(
+                {fn, entry.point, interner.intern(kind), place});
             const std::string trimmed = trim(path);
+            if (!trimmed.empty() && trimmed.front() == '@') {
+                facts.global_var.push_back({place});
+                facts.place_name.push_back(
+                    {place, interner.intern(trimmed.substr(1))});
+            }
+            if (kind == "drops" && !resolved_type.isNull() &&
+                !typeHasPointer(resolved_type)) {
+                fail(entry.point, "drops requires an owner-bearing target");
+            }
             if (trimmed.find("->") != std::string::npos) {
                 std::size_t end = 0;
                 while (end < trimmed.size() &&
@@ -4362,7 +4379,8 @@ FactExtractorVisitor::findMember(const clang::RecordDecl *record,
 }
 
 Sym FactExtractorVisitor::resolveGlobalPath(const PendingAnnotation &entry,
-                                            std::string_view path) {
+                                            std::string_view path,
+                                            clang::QualType *outType) {
     const std::string text = trim(path);
     if (!text.empty() && text.front() == '@') {
         std::size_t end = 1;
@@ -4559,6 +4577,9 @@ Sym FactExtractorVisitor::resolveGlobalPath(const PendingAnnotation &entry,
         }
         fail(entry.point, "malformed global path " + text);
         return -1;
+    }
+    if (outType != nullptr) {
+        *outType = type;
     }
     return place;
 }
