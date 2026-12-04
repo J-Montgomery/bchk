@@ -1093,3 +1093,185 @@ TEST(FlowMain, MutableBorrowArgvIsAccepted) {
                "  (void)argc; (void)argv; return 0;"
                "}");
 }
+
+TEST(Catalog, Expr002SequencedOperatorsAreAccepted) {
+    expectSafe("void free(void *OWNER p);"
+               "void f(int *OWNER p) { if (p && *p) { } free(p); }"
+               "void g(int c, int *OWNER p) {"
+               "  c ? ((void)*p, free(p)) : free(p); }"
+               "void h(int *OWNER p) { if (!p || *p) { } free(p); }");
+}
+
+TEST(Catalog, Expr003StoreAfterFreeInRightOperandIsRejected) {
+    expectRejected("void *OWNER alloc(unsigned long n);"
+                   "void free(void *OWNER p);"
+                   "void f(void) { int *OWNER o = alloc(4);"
+                   "  int *MUT_BORROW p = o; *p = (free(o), 1); }",
+                   "err_borrow_moved");
+}
+
+TEST(Catalog, Expr004UnevaluatedOperandsAreIgnored) {
+    expectSafe("void *OWNER alloc(unsigned long n);"
+               "void free(void *OWNER p);"
+               "int f(int *OWNER p) { int n = sizeof *p; free(p); return n; }"
+               "int g(int *OWNER p) {"
+               "  int n = _Generic(0, int: 0, default: (free(p), 1));"
+               "  free(p); return n; }");
+}
+
+TEST(Catalog, Expr005GenericSelectionTracksSelectedAssociation) {
+    expectSafe("void *OWNER alloc(unsigned long n);"
+               "void free(void *OWNER p);"
+               "void f(void) { int *OWNER a = alloc(1);"
+               "  int *OWNER b = alloc(1);"
+               "  int *OWNER r = _Generic(0, int: a, default: b);"
+               "  free(r); free(b); }");
+    expectRejected("void *OWNER alloc(unsigned long n);"
+                   "void free(void *OWNER p);"
+                   "void g(void) { int *OWNER a = alloc(1);"
+                   "  int *OWNER b = alloc(1);"
+                   "  int *OWNER r = _Generic(0, int: a, default: b);"
+                   "  free(r); free(a); free(b); }",
+                   "err_double_handoff");
+}
+
+TEST(Catalog, Expr007ByteAccessToPointerObjectIsRejected) {
+    expectRejected("void *OWNER alloc(unsigned long n);"
+                   "void free(void *OWNER p);"
+                   "void f(void) { int *OWNER a = alloc(4);"
+                   "  int *OWNER b = alloc(4);"
+                   "  unsigned char *BORROW s = (unsigned char *)&a;"
+                   "  unsigned char *MUT_BORROW d = (unsigned char *)&b;"
+                   "  for (unsigned long i = 0; i < sizeof a; i++) d[i] = s[i];"
+                   "  *(long *)&b = 0; free(a); free(b); }",
+                   "err_cast");
+}
+
+TEST(Catalog, Expr008StructFromFirstMemberCastIsRejected) {
+    expectRejected("struct S { int x; int y; };"
+                   "void f(struct S *MUT_BORROW s) {"
+                   "  int *MUT_BORROW a = &s->x;"
+                   "  struct S *MUT_BORROW t = (struct S *)a;"
+                   "  t->y = 1; s->y = 2; }",
+                   "err_cast");
+}
+
+TEST(Catalog, Expr009ContainerOfIsRejected) {
+    expectRejected("#include <stddef.h>\n"
+                   "struct S { int a; int b; };"
+                   "void f(void) { struct S s; int *MUT_BORROW pb = &s.b;"
+                   "  struct S *MUT_BORROW whole ="
+                   "    (struct S *)((char *)pb - offsetof(struct S, b));"
+                   "  (void)whole; }",
+                   "err_cast");
+}
+
+TEST(Catalog, Expr011NullPointerConstantsAreAccepted) {
+    expectSafe("#include <stddef.h>\n"
+               "int *BORROW ga = 0;"
+               "int *BORROW gb = nullptr;"
+               "void *OWNER gd = NULL;"
+               "void f(void) { nullptr_t z = nullptr;"
+               "  int *BORROW c = z; (void)c;"
+               "  (void)ga; (void)gb; (void)gd; }");
+}
+
+TEST(Catalog, Expr014OverriddenInitializerIsRejected) {
+    expectRejected("void *OWNER alloc(unsigned long n);"
+                   "void free(void *OWNER p);"
+                   "struct S { int *OWNER p; };"
+                   "void f(void) { struct S s = { .p = alloc(4), .p = 0 };"
+                   "  (void)s; free(s.p); }",
+                   "err_extract");
+}
+
+TEST(Catalog, Expr016PointerSubtractionAndComparisonAreAccepted) {
+    expectSafe("#include <stddef.h>\n"
+               "void f(int *BORROW p, int *BORROW q) {"
+               "  ptrdiff_t d = q - p; if (p < q) { } (void)d; }"
+               "void h(void) { int arr[4]; int *BORROW p = &arr[0];"
+               "  int *BORROW q = &arr[3]; ptrdiff_t d = q - p;"
+               "  if (p < q) { } (void)d; }");
+}
+
+TEST(Catalog, Expr017StatementExpressionIsRejected) {
+    expectRejected("int f(int *BORROW p) {"
+                   "  int v = ({ int t = *p; t; }); return v; }",
+                   "err_extract");
+}
+
+TEST(Catalog, Expr018CompoundAssignmentOnPointers) {
+    expectSafe("void f(void) { int x = 0; int *BORROW p = &x;"
+               "  p += 2; (void)p; }");
+    expectRejected("void *OWNER alloc(unsigned long n);"
+                   "void free(void *OWNER p);"
+                   "void g(void) { int *OWNER p = alloc(8);"
+                   "  p += 2; free(p); }",
+                   "err_role_conversion");
+}
+
+TEST(Catalog, Expr023StructValueThroughLifetimeBoundCall) {
+    GTEST_SKIP()
+        << "aggregate parameter lifetime bounds and field mapping are not "
+           "implemented";
+    expectSafe("int gx;"
+               "struct P { int *BORROW a; int *BORROW b; };"
+               "struct P pass(struct P p LIFETIME_BOUND(return)) { return p; }"
+               "void f(void) { struct P r;"
+               "  { int x = 0; r = pass((struct P){ &gx, &x }); }"
+               "  int v = *r.a; (void)v; }");
+}
+
+TEST(Catalog, Flow004GotoLoopEndsLifetime) {
+    expectRejected("int f(int c) { int *BORROW p = 0;"
+                   "L: { int x = 0; p = &x; }"
+                   "  if (c) goto L;"
+                   "  int *BORROW q = p; return *q; }",
+                   "err_uaf");
+    expectSafe("int g(int c) { int x = 0; int *BORROW p = &x;"
+               "L: if (c) { c--; goto L; } return *p; }");
+}
+
+TEST(Catalog, Flow005ComputedGotoIsRejected) {
+    expectRejected("void f(void) {"
+                   "  void *BORROW t = &&L; goto *t; L: ; }",
+                   "err_extract");
+}
+
+TEST(Catalog, Flow007SetjmpAndLongjmpAreRejected) {
+    expectRejected("#include <setjmp.h>\n"
+                   "void *OWNER alloc(unsigned long n);"
+                   "void free(void *OWNER p);"
+                   "jmp_buf jb;"
+                   "void f(void) { int *OWNER p = alloc(4);"
+                   "  if (setjmp(jb) == 0) { free(p); longjmp(jb, 1); }"
+                   "  else { *p = 1; } }",
+                   "err_extract");
+    expectRejected("#include <setjmp.h>\n"
+                   "void f(jmp_buf param) {"
+                   "  if (setjmp(param) == 0) { longjmp(param, 1); } }",
+                   "err_extract");
+}
+
+TEST(Catalog, Flow009NestedFunctionIsRejected) {
+    expectRejected("void f(void) { int g(int x) { return x; } (void)g; }",
+                   "err_extract");
+}
+
+TEST(Catalog, Flow010CleanupAttributeIsRejected) {
+    expectRejected("void drop(int *BORROW *MUT_BORROW pp) { (void)pp; }"
+                   "void f(void) {"
+                   "  int *OWNER p __attribute__((cleanup(drop))) = 0;"
+                   "  (void)p; }",
+                   "err_extract");
+}
+
+TEST(Catalog, Flow011TwoPointsPerElement) {
+    expectSafe("void g(int *BORROW *MUT_BORROW pp) { (*pp)++; }"
+               "void h(void) { int x = 0; int *BORROW p = &x;"
+               "  int *BORROW *MUT_BORROW pp = &p; g(pp); }");
+    expectSafe("void *OWNER alloc(unsigned long n);"
+               "void free(void *OWNER p);"
+               "void f(void) { int *OWNER p = alloc(4), *OWNER q = p;"
+               "  free(q); }");
+}

@@ -210,6 +210,23 @@ bool deniedBuiltin(std::string_view name) {
            name.starts_with("__c11_atomic_");
 }
 
+bool contextSwitchFunction(std::string_view name) {
+    return name == "setjmp" || name == "_setjmp" || name == "sigsetjmp" ||
+           name == "__sigsetjmp" || name == "longjmp" || name == "_longjmp" ||
+           name == "siglongjmp" || name == "__builtin_setjmp" ||
+           name == "__builtin_longjmp" || name == "getcontext" ||
+           name == "setcontext" || name == "swapcontext";
+}
+
+bool contextSwitchType(clang::QualType type) {
+    const std::string written = type.getAsString();
+    const std::string canonical = type.getCanonicalType().getAsString();
+    return written.find("jmp_buf") != std::string::npos ||
+           canonical.find("jmp_buf") != std::string::npos ||
+           written.find("ucontext") != std::string::npos ||
+           canonical.find("ucontext") != std::string::npos;
+}
+
 struct Points {
     Sym start = -1;
     Sym mid = -1;
@@ -490,6 +507,10 @@ bool FactExtractorVisitor::VisitVarDecl(VarDecl *vd) {
     }
     if (!isUserCode(vd) && !clang::isa<clang::ParmVarDecl>(vd)) {
         return true;
+    }
+    if (contextSwitchType(vd->getType()) && isUserCode(vd)) {
+        fail(declPoint(vd, "context-switch-decl"),
+             "context switch object '" + vd->getNameAsString() + "'");
     }
     const bool seen =
         var_places.find(vd->getCanonicalDecl()) != var_places.end();
@@ -3591,6 +3612,10 @@ Sym FactExtractorVisitor::decodeExpr(const clang::Expr *expr,
             const std::string name = direct->getNameAsString();
             if (deniedBuiltin(name)) {
                 fail(points.mid, "unsupported builtin " + name);
+            }
+            if (contextSwitchFunction(name) ||
+                direct->hasAttr<clang::ReturnsTwiceAttr>()) {
+                fail(points.mid, "context switch function " + name);
             }
             if (name == "__builtin_unreachable" || name == "__builtin_trap") {
                 facts.fn_allowed_builtin.push_back({functionSym(direct)});

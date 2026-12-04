@@ -3300,6 +3300,19 @@ void buildErrorRules(Database &db, Interner &interner) {
             db.type_kind(DestPointee, DestKind),
             df::datalog::where<DestKind>(is_not_record_or_void),
             db.contains_pointer(SourcePointee));
+    DL_RULE(db.query, (Point, Kind, Value, Source, Type, SourceType,
+                      SourcePointee, DestPointee, SourceKind, DestKind),
+            db.err_cast(Point, Kind) <=
+                db.value_cast(Value, Source, Kind, Type),
+            db.value_point(Value, Point),
+            db.value_type(Source, SourceType),
+            db.type_pointee(SourceType, SourcePointee),
+            db.type_pointee(Type, DestPointee),
+            db.type_kind(DestPointee, DestKind),
+            df::datalog::where<DestKind>(is_record_kind),
+            db.type_kind(SourcePointee, SourceKind),
+            df::datalog::where<SourceKind>(is_not_record_or_void),
+            df::datalog::where<SourcePointee, DestPointee>(points_differ));
     DL_RULE(db.query, (Point, Place, Value),
             db.err_unsupported(Point, Place) <=
                 db.compound_escape(Value), db.value_compound(Value, Place),
