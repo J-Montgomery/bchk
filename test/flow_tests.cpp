@@ -124,25 +124,28 @@ TEST(FlowMove, UseAfterHandoffIsReported) {
 }
 
 TEST(FlowMove, ReassignmentRestoresReadability) {
-    expectSafe("void f(void) {"
-               "  int x = 0;"
-               "  int *OWNER p = &x;"
-               "  int *OWNER q = p;"
+    expectSafe("void *OWNER alloc(unsigned long n);"
+               "DESTROY void release(void *OWNER p);"
+               "void f(void) {"
+               "  void *OWNER p = alloc(1);"
+               "  void *OWNER q = p;"
                "  p = 0;"
-               "  int *BORROW r = p;"
-               "  (void)q;"
+               "  void *BORROW r = p;"
                "  (void)r;"
+               "  release(q);"
                "}");
 }
 
 TEST(FlowMove, BorrowCopyDoesNotMove) {
-    expectSafe("void f(void) {"
-               "  int x = 0;"
-               "  int *OWNER p = &x;"
-               "  int *BORROW b = p;"
-               "  int *BORROW r = p;"
+    expectSafe("void *OWNER alloc(unsigned long n);"
+               "DESTROY void release(void *OWNER p);"
+               "void f(void) {"
+               "  void *OWNER p = alloc(1);"
+               "  void *BORROW b = p;"
+               "  void *BORROW r = p;"
                "  (void)b;"
                "  (void)r;"
+               "  release(p);"
                "}");
 }
 
@@ -251,21 +254,21 @@ TEST(FlowMove, LvalueDereferenceAfterMoveIsRejected) {
 }
 
 TEST(FlowMove, ChainedAssignmentDoesNotMoveOuterTarget) {
-    expectSafe("void f(void) {"
-               "  int x = 0;"
-               "  int *OWNER a;"
-               "  int *OWNER b;"
-               "  a = b = &x;"
-               "  (void)a;"
+    expectSafe("DESTROY void release(void *OWNER p);"
+               "void f(void) {"
+               "  void *OWNER a = 0;"
+               "  void *OWNER b = 0;"
+               "  a = b = 0;"
+               "  release(a);"
                "}");
 }
 
 TEST(FlowMove, ChainedAssignmentMovesFromInnerTarget) {
-    expectRejected("void f(void) {"
-                   "  int x = 0;"
-                   "  int *OWNER a;"
-                   "  int *OWNER b;"
-                   "  a = b = &x;"
+    expectRejected("void *OWNER alloc(unsigned long n);"
+                   "void f(void) {"
+                   "  void *OWNER a;"
+                   "  void *OWNER b;"
+                   "  a = b = alloc(1);"
                    "  (void)a;"
                    "  (void)b;"
                    "}",
@@ -477,17 +480,18 @@ TEST(FlowAggregate, CopyMovesOwnerSubobjects) {
 }
 
 TEST(FlowAggregate, CopyKeepsNonOwnerFieldsReadable) {
-    expectSafe("struct S { int *OWNER p; int *BORROW q; int n; };"
+    expectSafe("void *OWNER alloc(unsigned long n);"
+               "DESTROY void release(void *OWNER p);"
+               "struct S { int *OWNER p; int *BORROW q; int n; };"
                "void f(void) {"
-               "  int x = 0;"
                "  int y = 0;"
-               "  struct S a = { &x, &y, 1 };"
+               "  struct S a = { alloc(1), &y, 1 };"
                "  struct S b = a;"
                "  int k = a.n;"
                "  int *BORROW r = a.q;"
-               "  (void)b;"
                "  (void)k;"
                "  (void)r;"
+               "  release(b.p);"
                "}");
 }
 
@@ -643,13 +647,14 @@ TEST(FlowLoanLiveness, ReadThenMutationIsAccepted) {
 }
 
 TEST(FlowLoanLiveness, OwnerMoveAfterLastBorrowUseIsAccepted) {
-    expectSafe("void f(void) {"
-               "  int x = 0;"
-               "  int *OWNER p = &x;"
-               "  int *BORROW b = p;"
+    expectSafe("void *OWNER alloc(unsigned long n);"
+               "DESTROY void release(void *OWNER p);"
+               "void f(void) {"
+               "  void *OWNER p = alloc(1);"
+               "  void *BORROW b = p;"
                "  (void)b;"
-               "  int *OWNER q = p;"
-               "  (void)q;"
+               "  void *OWNER q = p;"
+               "  release(q);"
                "}");
 }
 
@@ -710,9 +715,8 @@ TEST(FlowPlace, DynamicMutableBorrowStoreIsRejected) {
 
 TEST(FlowPlace, ConstantOwnerIndexStoreIsAccepted) {
     expectSafe("void f(void) {"
-               "  int x = 0;"
                "  int *OWNER a[4];"
-               "  a[1] = &x;"
+               "  a[1] = 0;"
                "  (void)a;"
                "}");
 }
@@ -970,12 +974,14 @@ TEST(FlowRoleConversion, CastSharedToMutableIsRejected) {
 }
 
 TEST(FlowRoleConversion, CastOwnerToBorrowIsAccepted) {
-    expectSafe("void f(void) {"
-               "  int x = 0;"
-               "  int *OWNER o = &x;"
+    expectSafe("void *OWNER alloc(unsigned long n);"
+               "DESTROY void release(void *OWNER p);"
+               "void f(void) {"
+               "  int *OWNER o = alloc(4);"
                "  int *BORROW b = (int *BORROW)o;"
                "  int v = *b;"
                "  (void)v;"
+               "  release(o);"
                "}");
 }
 

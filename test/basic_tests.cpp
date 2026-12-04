@@ -729,8 +729,9 @@ TEST(Allocation, AliasAfterFreeIsRejected) {
                    "err_uaf");
 }
 
-TEST(Allocation, StackOwnerIsNotALeak) {
-    expectSafe("void f(void) { int x = 0; int *OWNER p = &x; (void)p; }");
+TEST(Allocation, StackOwnerIsRejected) {
+    expectRejected("void f(void) { int x = 0; int *OWNER p = &x; (void)p; }",
+                   "err_role_conversion");
 }
 
 TEST(Allocation, EarlyReturnLeakIsRejected) {
@@ -2087,4 +2088,173 @@ TEST(SubtreeLoans, ReplacingOwnerThroughBorrowIsRejected) {
                    " struct N *OWNER *MUT_BORROW pp = &a;"
                    " *pp = b; use(c); }",
                    "err_borrow_moved");
+}
+
+TEST(Catalog, Own001AddressSourceIsRejected) {
+    expectRejected("int x; void f(void) { int *OWNER a = &x; (void)a; }",
+                   "err_role_conversion");
+    expectRejected("void f(void) { int y = 0; int *OWNER p = &y; (void)p; }",
+                   "err_role_conversion");
+    expectRejected("void f(void) { char *OWNER s = \"abc\"; (void)s; }",
+                   "err_role_conversion");
+    expectRejected("void take(int *OWNER p); int y;"
+                   "void f(void) { take(&y); }",
+                   "err_role_conversion");
+}
+
+TEST(Catalog, Own001OwnerFromAddressOfDerefIsAccepted) {
+    expectSafe("void *OWNER alloc(unsigned long n);"
+               "DESTROY void release(void *OWNER p);"
+               "void f(void) { int *OWNER m = alloc(4);"
+               " int *OWNER b = &*m; release(b); }");
+}
+
+TEST(Catalog, Own002FreeOfStackAddressIsRejected) {
+    expectRejected("void free(void *OWNER p);"
+                   "void f(void) { int x = 0; int *OWNER p = &x; free(p); }",
+                   "err_role_conversion");
+}
+
+TEST(Catalog, Own004FreeOfInteriorPointerIsRejected) {
+    expectRejected("struct S { int f; }; void free(void *OWNER p);"
+                   "void f(void) { struct S *OWNER s = 0; free(&s->f); }",
+                   "err_role_conversion");
+}
+
+TEST(Catalog, Own018PointerToIntegerKeepsObligation) {
+    expectRejected("#include <stdint.h>\n"
+                   "void *OWNER alloc(unsigned long n);"
+                   "void f(void) { int *OWNER p = alloc(4);"
+                   " uintptr_t n = (uintptr_t)p; (void)n; }",
+                   "err_leak");
+    expectSafe("#include <stdint.h>\n"
+               "void *OWNER alloc(unsigned long n);"
+               "DESTROY void release(void *OWNER p);"
+               "void g(void) { int *OWNER p = alloc(4);"
+               " uintptr_t n = (uintptr_t)p; (void)n; release(p); }");
+}
+
+TEST(Catalog, Own019BoolAndComparisonAreUses) {
+    expectSafe("void *OWNER alloc(unsigned long n);"
+               "DESTROY void release(void *OWNER p);"
+               "void f(void) { int *OWNER p = alloc(4);"
+               " _Bool ok = (_Bool)p; int *BORROW q = p;"
+               " if (p == q) { } (void)ok; release(p); }");
+}
+
+TEST(Catalog, Own020ConditionalOwnerArmMustBeOwner) {
+    expectRejected("int gx;"
+                   "void *OWNER alloc(unsigned long n);"
+                   "DESTROY void release(void *OWNER p);"
+                   "void f(int c) { int *BORROW brw = &gx;"
+                   " int *OWNER own = alloc(1);"
+                   " int *OWNER q = c ? own : brw; release(q); }",
+                   "err_role_conversion");
+}
+
+TEST(Catalog, Own020ConditionalMoveMarksSelectedSource) {
+    expectRejected("void *OWNER alloc(unsigned long n);"
+                   "DESTROY void release(void *OWNER p);"
+                   "void f(int c) { int *OWNER x = alloc(1);"
+                   " int *OWNER q = c ? x : 0; release(q); release(x); }",
+                   "err_double_handoff");
+}
+
+TEST(Catalog, Own023VoidOwnerKeepsOriginalType) {
+    const std::string summary =
+        "#include <stdio.h>\n"
+        "void *OWNER alloc(unsigned long n);\n"
+        "FILE *OWNER fopen(const char *BORROW n, const char *BORROW m);\n"
+        "DESTROY int fclose(FILE *OWNER f);\n"
+        "DESTROY void free(void *OWNER p);\n";
+    const Report ok = analyzeWithSummary(
+        "#include <stdio.h>\n"
+        "void *OWNER alloc(unsigned long n);\n"
+        "DESTROY void free(void *OWNER p);\n"
+        "void a(void) { int *OWNER m = alloc(4);"
+        " void *OWNER w = m; free(w); }",
+        summary, "own023ok");
+    EXPECT_TRUE(ok.verified);
+    const Report bad = analyzeWithSummary(
+        "#include <stdio.h>\n"
+        "DESTROY void free(void *OWNER p);\n"
+        "void b(void) { FILE *OWNER f = fopen(\"x\", \"r\");"
+        " void *OWNER v = f; free(v); }",
+        summary, "own023bad");
+    EXPECT_TRUE(relationPresent(bad, "err_wrong_destroy"));
+    const Report param = analyzeWithSummary(
+        "#include <stdio.h>\n"
+        "DESTROY void free(void *OWNER p);\n"
+        "void c(FILE *OWNER f) { void *OWNER v = f; free(v); }",
+        summary, "own023param");
+    EXPECT_TRUE(relationPresent(param, "err_wrong_destroy"));
+}
+
+TEST(Catalog, Own024PoolAllocatorIsAccepted) {
+    expectSafe("struct T { int a; }; struct Pool { int a; };"
+               "struct T *OWNER pool_get(struct Pool *BORROW p);"
+               "void free(void *OWNER p);"
+               "void f(struct Pool *BORROW p) {"
+               " struct T *OWNER t = pool_get(p); free(t); }");
+}
+
+TEST(Catalog, Own025ArenaChunksAreRejected) {
+    expectRejected("struct Arena { int a; };"
+                   "void *MUT_BORROW arena_alloc(struct Arena *BORROW a"
+                   " LIFETIME_BOUND(return), unsigned long n);"
+                   "void arena_destroy(struct Arena *OWNER a);"
+                   "void f(struct Arena *OWNER a) {"
+                   " int *MUT_BORROW x = arena_alloc(a, sizeof *x);"
+                   " int *MUT_BORROW y = arena_alloc(a, sizeof *y);"
+                   " *x = 1; *y = 2; arena_destroy(a); *x = 3; }",
+                   "err_borrow_moved");
+}
+
+TEST(Catalog, Life006StaticLocalPointerEscapeIsRejected) {
+    expectRejected("int f(void) { static int *BORROW keep; int x = 1;"
+                   " int r = keep ? *keep : 0; keep = &x; return r; }",
+                   "err_static_borrow_esc");
+}
+
+TEST(Catalog, Life006ReturnOfStaticLocalIsAccepted) {
+    expectSafe("int *BORROW g(void) { static int z; return &z; }");
+}
+
+TEST(Catalog, Life008AutomaticCompoundLiteralIsRejected) {
+    expectRejected("int f(int c) { int *BORROW p = 0;"
+                   " if (c) p = (int[]){1, 2}; return *p; }",
+                   "err_unsupported");
+    expectRejected("int *BORROW g(void) { return (int[]){1, 2, 3}; }",
+                   "err_unsupported");
+}
+
+TEST(Catalog, Life009FileScopeCompoundLiteralIsAccepted) {
+    GTEST_SKIP() << "compound literal lifetime tracking is not implemented";
+    expectSafe("int *BORROW p = (int[]){2, 4};"
+               "int f(void) { return *p; }");
+}
+
+TEST(Catalog, Life010TemporaryArrayMemberDecayIsRejected) {
+    expectRejected("struct S { int a[2]; }; struct S mk(void);"
+                   "int f(void) { int *BORROW p = mk().a; return *p; }",
+                   "err_extract");
+    expectRejected("struct S { int a[2]; };"
+                   "int g(struct S s1, struct S s2, int c) {"
+                   " int *BORROW p = (c ? s1 : s2).a; return p[0]; }",
+                   "err_extract");
+}
+
+TEST(Catalog, Life021ReallocGrowthIsRejected) {
+    const std::string summary =
+        "#include <stddef.h>\n"
+        "void *OWNER calloc(size_t n, size_t m) INIT(return(null));\n"
+        "DESTROY void *OWNER realloc(void *OWNER p, size_t n) INVALIDATE(p);\n"
+        "DESTROY void free(void *OWNER p);\n";
+    const Report report = analyzeWithSummary(
+        "#include <stdlib.h>\n"
+        "void f(void) { int *BORROW *OWNER a = calloc(2, sizeof *a);"
+        " int *BORROW *OWNER b = realloc(a, 4 * sizeof *b);"
+        " int *BORROW p = b[3]; (void)p; }",
+        summary, "life021");
+    EXPECT_TRUE(relationPresent(report, "err_invalidate_type"));
 }

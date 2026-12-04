@@ -1716,6 +1716,23 @@ void buildErrorRules(Database &db, Interner &interner) {
             db.value_source_type(Value, Type) <=
                 db.value_cast(Value, Source, Kind, CastType),
                 db.value_source_type(Source, Type));
+    DL_RULE(db.query, (Value, Origin, Type, ValueType, Pointee, Kind),
+            db.value_source_type(Value, Type) <=
+                db.value_origin_of(Value, Origin), db.value_type(Origin, Type),
+                db.value_type(Value, ValueType),
+                db.type_pointee(ValueType, Pointee),
+                db.type_kind(Pointee, Kind),
+                df::datalog::where<Kind>(is_void_kind));
+    DL_RULE(db.query, (Value, Load, Slot, From, Stored, Type, ValueType,
+                      Pointee, Kind),
+            db.value_source_type(Value, Type) <=
+                db.event_load(Load, Slot, Value),
+                db.flow_edge(From, Load), db.slot_holds(From, Slot, Stored),
+                db.value_source_type(Stored, Type),
+                db.value_type(Value, ValueType),
+                db.type_pointee(ValueType, Pointee),
+                db.type_kind(Pointee, Kind),
+                df::datalog::where<Kind>(is_void_kind));
     DL_RULE(db.query, (Pointee, Fn, Index, Param, ParamType),
             db.type_has_destroy(Pointee) <= db.fn_destroy(Fn),
                 db.fn_param(Fn, Index, Param), db.place_type(Param, ParamType),
@@ -3000,6 +3017,26 @@ void buildErrorRules(Database &db, Interner &interner) {
                 db.event_store(Point, Place, Value),
             db.owner_place(Place), db.interior_value(Value),
             db.slot_name(Place, Name));
+    DL_RULE(db.query, (Point, Name, Place, Value),
+            db.err_role_conversion(Point, Name) <=
+                db.event_bind(Point, Place, Value),
+            db.owner_place(Place), db.address_value(Value),
+            db.slot_name(Place, Name));
+    DL_RULE(db.query, (Point, Name, Place, Value),
+            db.err_role_conversion(Point, Name) <=
+                db.event_store(Point, Place, Value),
+            db.owner_place(Place), db.address_value(Value),
+            db.slot_name(Place, Name));
+    DL_RULE(db.query, (Point, Name, Place, Value, DecayBase, DecayPoint),
+            db.err_role_conversion(Point, Name) <=
+                db.event_bind(Point, Place, Value),
+            db.owner_place(Place), db.value_decay(Value, DecayBase, DecayPoint),
+            db.slot_name(Place, Name));
+    DL_RULE(db.query, (Point, Name, Place, Value, DecayBase, DecayPoint),
+            db.err_role_conversion(Point, Name) <=
+                db.event_store(Point, Place, Value),
+            db.owner_place(Place), db.value_decay(Value, DecayBase, DecayPoint),
+            db.slot_name(Place, Name));
     DL_RULE(db.query, (Call, Fn, Point, Index, Value, Param, Level, Role,
                       Name),
             db.err_role_conversion(Point, Name) <=
@@ -3037,6 +3074,16 @@ void buildErrorRules(Database &db, Interner &interner) {
             df::datalog::where<Role>(is_owner_role),
             db.address_value(Value), db.slot_name(Param, Name));
     DL_RULE(db.query, (Call, Fn, Point, Index, Value, Param, Level, Role,
+                      Name, DecayBase, DecayPoint),
+            db.err_role_conversion(Point, Name) <=
+                db.call_arg(Call, Index, Value), db.fn_call(Call, Fn, Point),
+            db.fn_param(Fn, Index, Param),
+            db.role_resolved(Param, Level, Role),
+            df::datalog::where<Level>(is_outer_level),
+            df::datalog::where<Role>(is_owner_role),
+            db.value_decay(Value, DecayBase, DecayPoint),
+            db.slot_name(Param, Name));
+    DL_RULE(db.query, (Call, Fn, Point, Index, Value, Param, Level, Role,
                       Name),
             db.err_role_conversion(Point, Name) <=
                 db.call_arg(Call, Index, Value), db.fn_call(Call, Fn, Point),
@@ -3045,6 +3092,32 @@ void buildErrorRules(Database &db, Interner &interner) {
             df::datalog::where<Level>(is_outer_level),
             df::datalog::where<Role>(is_mutable_role),
             db.shared_value(Value), db.slot_name(Param, Name));
+    DL_RULE(db.query, (Fn, Point, Value, Ret, Name),
+            db.err_role_conversion(Point, Name) <=
+                db.event_return(Fn, Point, Value),
+            db.fn_return_entity(Fn, Ret), db.owner_param(Ret),
+            db.shared_value(Value), db.decl_name(Fn, Name));
+    DL_RULE(db.query, (Fn, Point, Value, Ret, Name),
+            db.err_role_conversion(Point, Name) <=
+                db.event_return(Fn, Point, Value),
+            db.fn_return_entity(Fn, Ret), db.owner_param(Ret),
+            db.mutable_value(Value), db.decl_name(Fn, Name));
+    DL_RULE(db.query, (Fn, Point, Value, Ret, Name),
+            db.err_role_conversion(Point, Name) <=
+                db.event_return(Fn, Point, Value),
+            db.fn_return_entity(Fn, Ret), db.owner_param(Ret),
+            db.interior_value(Value), db.decl_name(Fn, Name));
+    DL_RULE(db.query, (Fn, Point, Value, Ret, Name),
+            db.err_role_conversion(Point, Name) <=
+                db.event_return(Fn, Point, Value),
+            db.fn_return_entity(Fn, Ret), db.owner_param(Ret),
+            db.address_value(Value), db.decl_name(Fn, Name));
+    DL_RULE(db.query, (Fn, Point, Value, Ret, Name, DecayBase, DecayPoint),
+            db.err_role_conversion(Point, Name) <=
+                db.event_return(Fn, Point, Value),
+            db.fn_return_entity(Fn, Ret), db.owner_param(Ret),
+            db.value_decay(Value, DecayBase, DecayPoint),
+            db.decl_name(Fn, Name));
     DL_RULE(db.query, (Point, Kind, Value, Source, Type),
             db.err_cast(Point, Kind) <=
                 db.value_cast(Value, Source, Kind, Type),
@@ -3132,6 +3205,16 @@ void buildErrorRules(Database &db, Interner &interner) {
                 db.value_cast(Value, Source, Kind, Type),
                 db.value_point(Value, Point), db.owner_cast(Value),
                 db.interior_value(Source));
+    DL_RULE(db.query, (Point, Kind, Value, Source, Type),
+            db.err_role_conversion(Point, Kind) <=
+                db.value_cast(Value, Source, Kind, Type),
+                db.value_point(Value, Point), db.owner_cast(Value),
+                db.address_value(Source));
+    DL_RULE(db.query, (Point, Kind, Value, Source, Type, DecayBase, DecayPoint),
+            db.err_role_conversion(Point, Kind) <=
+                db.value_cast(Value, Source, Kind, Type),
+                db.value_point(Value, Point), db.owner_cast(Value),
+                db.value_decay(Source, DecayBase, DecayPoint));
     DL_RULE(db.query, (Point, Kind, Value, Source, Type),
             db.err_role_conversion(Point, Kind) <=
                 db.value_cast(Value, Source, Kind, Type),
