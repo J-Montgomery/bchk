@@ -3935,4 +3935,4 @@ void buildErrorRules(Database &db, Interner &interner) {
                 db.err_effect_uncovered(Point, Reason));
 }
 
-}
+} // namespace bchk

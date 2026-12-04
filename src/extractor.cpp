@@ -276,7 +276,7 @@ class TrustBodyScan : public clang::RecursiveASTVisitor<TrustBodyScan> {
     }
 };
 
-}
+} // namespace
 
 class FactExtractorVisitor
     : public clang::RecursiveASTVisitor<FactExtractorVisitor> {
@@ -388,7 +388,7 @@ class FactExtractorVisitor
                       std::string_view target);
     Sym resolveGlobalPath(const PendingAnnotation &pending,
                           std::string_view path,
-                          clang::QualType *outType = nullptr);
+                          clang::QualType *out_type = nullptr);
 
     Sym mintPoint(std::string_view label, const Stmt *stmt, bool start);
     Sym declPoint(const clang::Decl *decl, std::string_view label);
@@ -1093,7 +1093,7 @@ std::string arraySizeKey(const clang::ArrayType *array) {
     return "unsupported";
 }
 
-}
+} // namespace
 
 Sym FactExtractorVisitor::tagSym(const RecordDecl *rd) {
     return tagSym(static_cast<const clang::TagDecl *>(rd));
@@ -1428,7 +1428,7 @@ void appendQualifiers(const clang::QualType &qt, std::string &out) {
     }
 }
 
-}
+} // namespace
 
 std::string FactExtractorVisitor::typeFingerprint(clang::QualType qt) const {
     std::unordered_set<const clang::Decl *> seen;
@@ -2226,7 +2226,7 @@ void FactExtractorVisitor::emitCfg(const FunctionDecl *fd, Sym entry,
                 nullBranchSlot(block->getTerminatorStmt(), null_on_true);
         }
         unsigned succ_index = 0;
-        for (auto succ = block->succ_begin(); succ != block->succ_end();
+        for (const auto *succ = block->succ_begin(); succ != block->succ_end();
              ++succ, ++succ_index) {
             if (*succ != nullptr) {
                 facts.cfg_edge.push_back({tail[block], head[*succ]});
@@ -3886,7 +3886,7 @@ std::string sourceText(clang::ASTContext &context, const clang::Expr *expr) {
         .str();
 }
 
-}
+} // namespace
 
 Sym FactExtractorVisitor::emitCast(Sym source, const clang::CastExpr *cast) {
     const Sym value = freshValue("cast");
@@ -4888,7 +4888,7 @@ bool identifierPart(unsigned char c) {
     return std::isalnum(c) != 0 || c == '_' || c >= 0x80;
 }
 
-}
+} // namespace
 
 const clang::NamedDecl *
 FactExtractorVisitor::findMember(const clang::RecordDecl *record,
@@ -4910,7 +4910,7 @@ FactExtractorVisitor::findMember(const clang::RecordDecl *record,
 
 Sym FactExtractorVisitor::resolveGlobalPath(const PendingAnnotation &entry,
                                             std::string_view path,
-                                            clang::QualType *outType) {
+                                            clang::QualType *out_type) {
     const std::string text = trim(path);
     if (!text.empty() && text.front() == '@') {
         std::size_t end = 1;
@@ -5108,8 +5108,8 @@ Sym FactExtractorVisitor::resolveGlobalPath(const PendingAnnotation &entry,
         fail(entry.point, "malformed global path " + text);
         return -1;
     }
-    if (outType != nullptr) {
-        *outType = type;
+    if (out_type != nullptr) {
+        *out_type = type;
     }
     return place;
 }
@@ -5238,4 +5238,4 @@ std::unique_ptr<clang::FrontendAction> FactExtractorFactory::create() {
                                                  summary_layer);
 }
 
-}
+} // namespace bchk

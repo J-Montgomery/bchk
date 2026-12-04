@@ -1639,7 +1639,7 @@ const std::string qsort_summary =
     "typedef int (*bchk_compar)(const void *BORROW, const void *BORROW);\n"
     "void qsort(void *MUT_BORROW base, size_t n, size_t size,"
     " bchk_compar cmp) INVOKE(cmp) INVALIDATE(base);\n";
-}
+} // namespace
 
 TEST(Callbacks, QsortWithPointerFreeElementsIsAccepted) {
     const Report report = analyzeWithSummary(
@@ -1689,7 +1689,7 @@ const std::string realloc_summary =
     "void *OWNER malloc(size_t n);\n"
     "DESTROY void *OWNER realloc(void *OWNER p, size_t n) INVALIDATE(p);\n"
     "DESTROY void free(void *OWNER p);\n";
-}
+} // namespace
 
 TEST(Realloc, PointerFreeReallocationIsAccepted) {
     const Report report = analyzeWithSummary(
@@ -1718,7 +1718,7 @@ const std::string libc_alloc_summary =
 const std::string fresh_alloc_summary =
     "#include <stddef.h>\n"
     "void *OWNER alloc(unsigned long n);\n";
-}
+} // namespace
 
 TEST(FreshAllocation, ListPushIsAccepted) {
     const Report report = analyzeWithSummary(
