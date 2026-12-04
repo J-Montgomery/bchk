@@ -2850,6 +2850,13 @@ void buildErrorRules(Database &db, Interner &interner) {
             db.tag_fingerprint(Tag, Second, OtherPoint),
             df::datalog::where<First, Second>(points_differ),
             db.tag_name(Tag, Name));
+    DL_RULE(db.query, (Entity, Level, Point, OtherPoint, Name),
+            db.err_contract_mismatch(Point, Name) <=
+                db.role_conflict(Entity, Level),
+            db.decl_point(Entity, Point),
+            db.decl_point(Entity, OtherPoint),
+            df::datalog::where<Point, OtherPoint>(points_differ),
+            db.decl_name(Entity, Name));
     DL_RULE(db.query, (Point, Name, Fn, Index, Place, Level, Role),
             db.err_main_param(Point, Name) <= db.fn_main(Fn),
             db.fn_param(Fn, Index, Place),

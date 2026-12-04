@@ -53,7 +53,13 @@ std::string apIntToString(const llvm::APInt &value) {
 
 clang::QualType writtenType(const VarDecl *vd) {
     if (const clang::TypeSourceInfo *info = vd->getTypeSourceInfo()) {
-        return info->getType();
+        const clang::QualType written = info->getType();
+        if (const auto *automatic = written->getAs<clang::AutoType>()) {
+            if (automatic->getDeducedType().isNull()) {
+                return vd->getType();
+            }
+        }
+        return written;
     }
     return vd->getType();
 }
@@ -415,6 +421,8 @@ class FactExtractorVisitor
     bool typeContainsPointer(clang::QualType qt) const;
     bool typeContainsArrayMember(clang::QualType qt) const;
     bool typeIsVla(clang::QualType qt) const;
+    bool vlaBoundUnsafe(const clang::Expr *expr) const;
+    bool vlaTypeUnsafe(clang::QualType type) const;
 
     clang::ASTContext &context;
     Interner &interner;
@@ -463,6 +471,8 @@ class FactExtractorVisitor
     std::unordered_set<Sym> emitted_entities;
     std::unordered_set<Sym> emitted_fields;
     std::unordered_set<const clang::Decl *> annotated_decls;
+    std::unordered_set<const clang::Type *> reported_vla;
+    std::unordered_set<const clang::Decl *> handled_implicit;
     std::unordered_map<Sym, std::unordered_map<unsigned, Sym>> role_levels;
     std::vector<Sym> pending_temps;
     std::vector<PendingAnnotation> pending;
@@ -545,7 +555,8 @@ bool FactExtractorVisitor::VisitRecordDecl(RecordDecl *rd) {
         }
         const Sym point = declPoint(rd, "tag");
         facts.type_decl.push_back({type, point, interner.intern(name)});
-        if (rd->isCompleteDefinition() && !rd->getNameAsString().empty()) {
+        if (rd->isCompleteDefinition() && !rd->getNameAsString().empty() &&
+            rd->getDeclContext()->isTranslationUnit()) {
             const Sym tag = interner.intern(
                 std::string(rd->isUnion() ? "tag-name:union:"
                                           : "tag-name:struct:") +
@@ -564,7 +575,8 @@ bool FactExtractorVisitor::VisitEnumDecl(clang::EnumDecl *ed) {
     }
     typeSym(context.getEnumType(ed));
     if (ed->isCompleteDefinition() && isUserCode(ed) &&
-        !ed->getNameAsString().empty()) {
+        !ed->getNameAsString().empty() &&
+        ed->getDeclContext()->isTranslationUnit()) {
         const Sym tag =
             interner.intern("tag-name:enum:" + ed->getNameAsString());
         facts.tag_name.push_back({tag, interner.intern(ed->getNameAsString())});
@@ -752,8 +764,26 @@ void FactExtractorVisitor::handleFunction(const FunctionDecl *fd) {
         if (param_name.empty()) {
             param_name = "<unnamed parameter " + std::to_string(i) + ">";
         }
+        clang::TypeSourceInfo *param_info = param->getTypeSourceInfo();
+        if (param->isImplicit()) {
+            param_info = nullptr;
+            if (const auto *alias = fd->getType()->getAs<clang::TypedefType>()) {
+                if (const clang::TypeSourceInfo *alias_info =
+                        alias->getDecl()->getTypeSourceInfo()) {
+                    const auto proto = alias_info->getTypeLoc()
+                                           .getAs<clang::FunctionProtoTypeLoc>();
+                    if (!proto.isNull() && i < proto.getNumParams()) {
+                        if (const clang::ParmVarDecl *source =
+                                proto.getParam(i)) {
+                            registerTypeAnnotations(
+                                source->getTypeSourceInfo());
+                        }
+                    }
+                }
+            }
+        }
         emitTypeEntity(place, param->getType(), param_point, param_name,
-                       param->getTypeSourceInfo());
+                       param_info);
         collectAnnotations(param, place, fd, param_point);
         if (param->isKNRPromoted()) {
             facts.knr_promoted.push_back({place, fn});
@@ -989,7 +1019,16 @@ Sym FactExtractorVisitor::placeForVar(const VarDecl *vd) {
         }
     }
     facts.decl_adjusted_type.push_back({place, typeSym(adjusted_type)});
-    facts.decl_provenance.push_back({place, interner.intern(provenance(vd))});
+    std::string place_provenance = provenance(vd);
+    if (const auto *param = clang::dyn_cast<clang::ParmVarDecl>(vd);
+        param != nullptr && param->isImplicit()) {
+        if (const auto *owner =
+                clang::dyn_cast<FunctionDecl>(param->getDeclContext())) {
+            place_provenance = provenance(owner);
+        }
+    }
+    facts.decl_provenance.push_back(
+        {place, interner.intern(place_provenance)});
     declForm(place, vd);
     if (!clang::isa<clang::ParmVarDecl>(vd)) {
         emitTypeEntity(place, vd->getType(), point, name,
@@ -1122,6 +1161,11 @@ Sym FactExtractorVisitor::typeSym(clang::QualType qt) {
     if (qt.isNull()) {
         return interner.intern("type:null");
     }
+    if (qt->isVariablyModifiedType() && vlaTypeUnsafe(qt)) {
+        if (reported_vla.insert(qt.getTypePtr()).second) {
+            fail(-1, "side effect or pointer read in variably modified type");
+        }
+    }
     if (current_fn_sym >= 0) {
         if (const auto *type_of_expr = qt->getAs<clang::TypeOfExprType>()) {
             const clang::Expr *operand = type_of_expr->getUnderlyingExpr();
@@ -1129,6 +1173,12 @@ Sym FactExtractorVisitor::typeSym(clang::QualType qt) {
                 operand->getType()->isVariablyModifiedType()) {
                 valueOfExpr(operand);
             }
+        }
+    }
+    if (const auto *automatic = qt->getAs<clang::AutoType>()) {
+        const clang::QualType deduced = automatic->getDeducedType();
+        if (!deduced.isNull()) {
+            return typeSym(deduced);
         }
     }
     const clang::QualType canonical = qt.getCanonicalType();
@@ -1624,8 +1674,7 @@ void FactExtractorVisitor::collectRoles(Sym entity, clang::QualType qt,
         return;
     }
 
-    std::string role;
-    bool has_role = false;
+    std::vector<std::string> roles;
     std::vector<std::string> other;
     clang::QualType current = qt;
     for (unsigned guard = 0; guard < 64 && !current.isNull(); ++guard) {
@@ -1639,8 +1688,7 @@ void FactExtractorVisitor::collectRoles(Sym entity, clang::QualType qt,
                     !modified->getPointeeType()->isFunctionType();
                 if (const char *role_name = roleFromTag(text);
                     role_name != nullptr && pointer_target) {
-                    role = role_name;
-                    has_role = true;
+                    roles.push_back(role_name);
                 } else {
                     other.push_back(text);
                 }
@@ -1696,9 +1744,11 @@ void FactExtractorVisitor::collectRoles(Sym entity, clang::QualType qt,
             const Sym type = typeSym(current);
             facts.pointer_level.push_back({entity, index, type});
             role_levels[entity][level] = type;
-            if (has_role) {
-                facts.pointer_role.push_back(
-                    {entity, index, interner.intern(role)});
+            if (!roles.empty()) {
+                for (const std::string &role : roles) {
+                    facts.pointer_role.push_back(
+                        {entity, index, interner.intern(role)});
+                }
             }
             collectRoles(entity, pointer->getPointeeType(), level + 1);
             return;
@@ -2631,6 +2681,71 @@ bool FactExtractorVisitor::typeIsVla(clang::QualType qt) const {
     return !qt.isNull() && qt->isVariablyModifiedType();
 }
 
+bool FactExtractorVisitor::vlaBoundUnsafe(const clang::Expr *expr) const {
+    if (expr == nullptr) {
+        return false;
+    }
+    if (clang::isa<clang::CallExpr>(expr) ||
+        clang::isa<clang::CompoundAssignOperator>(expr) ||
+        clang::isa<clang::AtomicExpr>(expr)) {
+        return true;
+    }
+    if (const auto *binary =
+            clang::dyn_cast<clang::BinaryOperator>(expr);
+        binary != nullptr && binary->isAssignmentOp()) {
+        return true;
+    }
+    if (const auto *unary = clang::dyn_cast<clang::UnaryOperator>(expr);
+        unary != nullptr && unary->isIncrementDecrementOp()) {
+        return true;
+    }
+    if (expr->getType()->isPointerType() ||
+        expr->getType()->isArrayType()) {
+        return true;
+    }
+    for (const clang::Stmt *child : expr->children()) {
+        const auto *child_expr = clang::dyn_cast_or_null<clang::Expr>(child);
+        if (child_expr != nullptr && vlaBoundUnsafe(child_expr)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool FactExtractorVisitor::vlaTypeUnsafe(clang::QualType type) const {
+    if (type.isNull()) {
+        return false;
+    }
+    if (const auto *decayed = type->getAs<clang::DecayedType>()) {
+        return vlaTypeUnsafe(decayed->getPointeeType());
+    }
+    if (const auto *array = type->getAsArrayTypeUnsafe()) {
+        if (const auto *variable =
+                clang::dyn_cast<clang::VariableArrayType>(array)) {
+            if (variable->getSizeExpr() != nullptr &&
+                vlaBoundUnsafe(variable->getSizeExpr())) {
+                return true;
+            }
+        }
+        return vlaTypeUnsafe(array->getElementType());
+    }
+    if (const auto *pointer = type->getAs<clang::PointerType>()) {
+        return vlaTypeUnsafe(pointer->getPointeeType());
+    }
+    if (const auto *proto = type->getAs<clang::FunctionProtoType>()) {
+        for (unsigned i = 0; i < proto->getNumParams(); ++i) {
+            if (vlaTypeUnsafe(proto->getParamType(i))) {
+                return true;
+            }
+        }
+        return vlaTypeUnsafe(proto->getReturnType());
+    }
+    if (const auto *function = type->getAs<clang::FunctionType>()) {
+        return vlaTypeUnsafe(function->getReturnType());
+    }
+    return false;
+}
+
 void FactExtractorVisitor::emitVlaSizeEvents(clang::QualType type, Sym point) {
     if (type.isNull()) {
         return;
@@ -2643,6 +2758,12 @@ void FactExtractorVisitor::emitVlaSizeEvents(clang::QualType type, Sym point) {
     if (const auto *array =
             clang::dyn_cast<clang::VariableArrayType>(canonical.getTypePtr())) {
         if (const clang::Expr *size = array->getSizeExpr()) {
+            if (vlaBoundUnsafe(size)) {
+                fail(point, "side effect or pointer read in variably "
+                            "modified type");
+                emitVlaSizeEvents(array->getElementType(), point);
+                return;
+            }
             valueOfExpr(size);
             if (cfg_stmts == nullptr ||
                 cfg_stmts->find(size) == cfg_stmts->end()) {
@@ -3447,6 +3568,10 @@ Sym FactExtractorVisitor::decodeExpr(const clang::Expr *expr,
             value = freshValue("read");
             emitLoad(points.mid, place, value);
         } else if (const auto *fd = clang::dyn_cast<FunctionDecl>(decl)) {
+            if (fd->isImplicit() &&
+                handled_implicit.insert(fd->getCanonicalDecl()).second) {
+                handleFunction(fd);
+            }
             value = freshValue("function");
             facts.value_addr.push_back({value, functionSym(fd), points.start});
             facts.value_fn.push_back({value, functionSym(fd)});
@@ -3629,6 +3754,10 @@ Sym FactExtractorVisitor::decodeExpr(const clang::Expr *expr,
             }
             if (direct->isNoReturn()) {
                 facts.call_noreturn.push_back({invocation});
+            }
+            if (direct->isImplicit() &&
+                handled_implicit.insert(direct->getCanonicalDecl()).second) {
+                handleFunction(direct);
             }
             facts.fn_call.push_back(
                 {invocation, functionSym(direct), points.start});

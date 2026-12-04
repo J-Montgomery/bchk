@@ -3030,3 +3030,240 @@ TEST(Catalog, Glob035OwnerReturnsContract) {
                    "GLOBALS(returns(g)) int *OWNER duplicate(void);",
                    "err_effect_conflict");
 }
+
+TEST(Catalog, Decl002PointerObjectWithoutRole) {
+    expectRejected("int *g;", "err_ptr_missing_role");
+    expectRejected("void f(void) { int *p = 0; }", "err_ptr_missing_role");
+    expectRejected("void f(void) { static int *p = 0; extern int *q; }",
+                   "err_ptr_missing_role");
+}
+
+TEST(Catalog, Decl006ArraysOfPointers) {
+    expectRejected("void f(void) { int x; int *a[1]; a[0] = &x; }",
+                   "err_ptr_missing_role");
+    expectRejected("void g(int *OWNER a[]);", "err_ptr_missing_role");
+    expectSafe("int *OWNER a[4];");
+    expectSafe("void h(int *OWNER *BORROW a);");
+}
+
+TEST(Catalog, Decl008TwoRolesOnOneEntity) {
+    expectRejected("int *OWNER BORROW p;", "err_role_conflict");
+    expectRejected("void f(void) { int *OWNER BORROW p = 0; }",
+                   "err_role_conflict");
+}
+
+TEST(Catalog, Decl009RedeclarationRoleMismatch) {
+    expectRejected("void free(void *OWNER p);"
+                   "void take(int *BORROW p);"
+                   "void take(int *OWNER p) { free(p); }",
+                   "err_contract_mismatch");
+    expectRejected("extern int *BORROW g; int *OWNER g;",
+                   "err_contract_mismatch");
+}
+
+TEST(Catalog, Decl010TypedefFunctionRoles) {
+    expectSafe("typedef void consume_fn(int *OWNER p);"
+               "consume_fn consume;"
+               "void g(int *OWNER q) { consume(q); }");
+    expectRejected("typedef void consume_fn(int *p); consume_fn consume;",
+                   "err_ptr_missing_role");
+    expectSafe("void free(void *OWNER p);"
+               "typedef void consume_fn(int *OWNER p);"
+               "consume_fn consume;"
+               "void consume(int *OWNER p) { free(p); }"
+               "void g(int *OWNER q) { consume(q); }");
+}
+
+TEST(Catalog, Decl015VolatilePointers) {
+    expectSafe("int *OWNER volatile g;");
+}
+
+TEST(Catalog, Decl016QualifiersAndSpecifiersAreIgnored) {
+    expectSafe("void f(int *BORROW restrict p, const int *BORROW q);"
+               "void g(void) { register int r = 0; (void)r; }"
+               "enum E { A, B };"
+               "struct B { unsigned x : 3; };"
+               "_BitInt(12) w;");
+}
+
+TEST(Catalog, Decl017AutomaticConstexprIsRejected) {
+    expectRejected("const int *BORROW f(void) {"
+                   " constexpr int c = 1; return &c; }",
+                   "err_extract");
+}
+
+TEST(Catalog, Decl017StaticConstexprIsAccepted) {
+    GTEST_SKIP() << "Clang 18 does not support C23 constexpr";
+    expectSafe("constexpr int c = 1;"
+               "static const int *BORROW g(void) {"
+               " static constexpr int s = 1; return &s; }"
+               "const int *BORROW f(void) { return &c; }");
+}
+
+TEST(Catalog, Decl018TagScopeIdentity) {
+    expectSafe("struct S { int x; };"
+               "void f(void) { struct S { int *OWNER p; };"
+               " struct S s; (void)s; }");
+}
+
+TEST(Catalog, Decl019AnonymousMembers) {
+    expectSafe("struct W { struct { int *OWNER a; };"
+               " struct { int *OWNER b; }; } w;");
+    const Report distinct = analyzeSrcString(
+        include_str +
+            "struct W { struct { int *OWNER a; };"
+            " struct { int *OWNER b; }; } w;"
+            "void f(void) { int *OWNER *MUT_BORROW x = &w.a;"
+            " int *OWNER *MUT_BORROW y = &w.b; *x = 0; *y = 0; }",
+        args);
+    EXPECT_FALSE(relationPresent(distinct, "err_mut_conflict"));
+    expectRejected("struct W { struct { int *OWNER a; }; } w;"
+                   "void f(void) { int *OWNER *MUT_BORROW x = &w.a;"
+                   " int *OWNER *MUT_BORROW y = &w.a; *x = 0; *y = 0; }",
+                   "err_mut_conflict");
+}
+
+TEST(Catalog, Decl021FlexibleArrayMembers) {
+    expectRejected("struct s { unsigned long n; int *OWNER d[]; };"
+                   "void f(struct s *MUT_BORROW a, struct s *MUT_BORROW b)"
+                   " { *a = *b; }",
+                   "err_banned_decl");
+    expectSafe("struct s { unsigned long n; int d[]; };"
+               "void f(struct s *MUT_BORROW a, struct s *MUT_BORROW b)"
+               " { *a = *b; }");
+}
+
+TEST(Catalog, Decl022VariableLengthArrays) {
+    expectRejected("void f(int n) { int *BORROW p;"
+                   " { int a[n]; p = a; } int v = *p; (void)v; }",
+                   "err_uaf");
+    expectRejected("void f(int n) { int *BORROW p;"
+                   " for (int i = 0; i < n; i++) { int a[n]; p = a;"
+                   " if (i) break; } int v = *p; (void)v; }",
+                   "err_use_after_move");
+    expectRejected("void f(int n) { int *BORROW p;"
+                   " for (int i = 0; i < n; i++) { int a[n]; p = a;"
+                   " if (i) continue; } int v = *p; (void)v; }",
+                   "err_use_after_move");
+    expectRejected("int *BORROW f(int n) { int a[n]; return a; }",
+                   "err_dangling_ret");
+    expectRejected("void f(int n) { int *BORROW p; int i = 0;"
+                   "again: int a[n];"
+                   " if (i == 0) { i = 1; p = a; goto again; }"
+                   " int v = *p; (void)v; }",
+                   "err_use_after_move");
+    expectSafe("void f(int n) { int a[n]; a[0] = 1;"
+               " int *BORROW p = a; int v = *p; (void)v; }");
+}
+
+TEST(Catalog, Decl023SideEffectsInVariablyModifiedTypes) {
+    expectRejected("void free(void *OWNER p);"
+                   "void f(int *OWNER p,"
+                   " int (*BORROW a)[(free(p), 1)]) { free(p); }",
+                   "err_extract");
+    expectRejected("void free(void *OWNER p);"
+                   "void h(int *OWNER p) {"
+                   " int (*BORROW vp)[(free(p), 1)] = 0; free(p); }",
+                   "err_extract");
+    expectRejected("int take(int *OWNER p);"
+                   "void free(void *OWNER p);"
+                   "void g(int *OWNER p) {"
+                   " (void)(char (*BORROW)[take(p)])0; free(p); }",
+                   "err_extract");
+    expectRejected("void f(void) { int *BORROW q;"
+                   " { int x = 1; q = &x; }"
+                   " int (*BORROW pv)[*q]; (void)pv; }",
+                   "err_extract");
+    expectSafe("void f(int n) { int a[n]; a[0] = 1; int v = a[0];"
+               " (void)v; }");
+}
+
+TEST(Catalog, Decl025UnsequencedAndReproducible) {
+    expectRejected("void free(void *OWNER p);"
+                   "int *OWNER make(void) [[unsequenced]];"
+                   "void f(void) { int *OWNER a = make();"
+                   " int *OWNER b = make(); free(a); free(b); }",
+                   "err_extract");
+}
+
+TEST(Catalog, Decl027BlockScopeExternObject) {
+    expectRejected("int *BORROW g;"
+                   "void f(void) { extern int *BORROW g; int x = 0;"
+                   " g = &x; }",
+                   "err_static_borrow_esc");
+}
+
+TEST(Catalog, Decl028BlockScopeFunctionDeclaration) {
+    expectSafe("void f(int *OWNER q) {"
+               " void consume(int *OWNER p); consume(q); }");
+    expectRejected("void f(void) { void consume(int *p); }",
+                   "err_ptr_missing_role");
+}
+
+TEST(Catalog, Decl029ImplicitFunctionDeclaration) {
+    const std::vector<std::string> c89 = {
+        std::string("-std=c89"),
+        std::string("-I") + BCHK_TEST_INCLUDE_DIR};
+    const Report accepted = analyzeSrcString(
+        include_str +
+            "void free(void *OWNER p);"
+            "void f(int *OWNER p) { undeclared(p); }"
+            "int undeclared(int *OWNER q) { free(q); return 0; }",
+        c89);
+    EXPECT_TRUE(accepted.verified);
+    const Report rejected = analyzeSrcString(
+        include_str + "void f(int *OWNER p) { undeclared(p); }", c89);
+    EXPECT_FALSE(rejected.verified);
+    EXPECT_TRUE(relationPresent(rejected, "err_unbodied_fn"));
+    expectRejected("void f(int *OWNER p) { undeclared(p); }",
+                   "err_extract");
+}
+
+TEST(Catalog, Decl030TentativeDefinitions) {
+    expectSafe("int *OWNER g; int *OWNER g; extern int *OWNER g;");
+}
+
+TEST(Catalog, Decl032MixedRolesNeedExplicitInnerLevels) {
+    expectRejected("void *OWNER malloc(unsigned long n);"
+                   "void make(int **MUT_BORROW out) {"
+                   " *out = malloc(sizeof **out); }",
+                   "err_leak");
+    GTEST_SKIP() << "owner-write initialization exemption needs a known "
+                    "uninitialized target";
+    expectSafe("void *OWNER malloc(unsigned long n);"
+               "void make_ok(int *OWNER *MUT_BORROW out) {"
+               " *out = malloc(sizeof **out); }");
+}
+
+TEST(Catalog, Decl034TypedefInnerRoles) {
+    expectRejected("typedef int *OWNER owned_int; void f(owned_int *p);",
+                   "err_ptr_missing_role");
+    expectSafe("typedef int *OWNER owned_int; owned_int g;");
+}
+
+TEST(Catalog, Decl035FunctionPointerLevels) {
+    expectSafe("void set_cb(void (**MUT_BORROW slot)(int),"
+               " void (*cb)(int));");
+}
+
+TEST(Catalog, Decl037InferredAndTypeofTypes) {
+    expectRejected("void free(void *OWNER p);"
+                   "void f(int *OWNER p) { auto q = p; free(q); free(p); }",
+                   "err_double_handoff");
+    expectSafe("void free(void *OWNER p);"
+               "void f(int *OWNER p) { auto q = p; free(q); }");
+    expectSafe("void f(int *BORROW p) { auto q = p; typeof(p) r = p;"
+               " typeof_unqual(p) s = p; (void)q; (void)r; (void)s; }");
+    expectRejected("void f(void) { auto q = (int *)0; (void)q; }",
+                   "err_ptr_missing_role");
+}
+
+TEST(Catalog, Decl039UnnamedParameters) {
+    expectSafe("void free(void *OWNER p);"
+               "void consume(int *OWNER, int *BORROW);"
+               "void consume(int *OWNER item, int *BORROW view)"
+               " { free(item); }");
+    expectRejected("void consume(int *OWNER, int *BORROW);"
+                   "void consume(int *BORROW item, int *OWNER view) { }",
+                   "err_contract_mismatch");
+}
