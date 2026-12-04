@@ -7,6 +7,7 @@
     X(cfg_edge, 2)                                                             \
     X(null_edge, 3)                                                            \
     X(eval_edge, 2)                                                            \
+    X(declarator_init_order, 2)                                                \
     X(full_expr_end, 1)                                                        \
     X(scope_begin, 2)                                                          \
     X(scope_end, 2)                                                            \
@@ -184,6 +185,7 @@
     X(moved_after, 2)                                                          \
     X(unmoved_before, 2)                                                       \
     X(unmoved_after, 2)                                                        \
+    X(init_store, 2)                                                           \
     X(moved_target, 2)                                                         \
     X(ended_before, 2)                                                         \
     X(released_after, 2)                                                       \
@@ -240,6 +242,7 @@
     X(place_overlap, 2)                                                        \
     X(indexed_path, 2)                                                         \
     X(deref_base, 2)                                                           \
+    X(under_deref, 2)                                                          \
     X(union_place, 1)                                                          \
     X(union_view, 2)                                                           \
     X(place_within, 2)                                                         \
@@ -282,9 +285,6 @@
     X(entry_context, 1)                                                        \
     X(terminates_at, 1)                                                        \
     X(exit_edge, 2)                                                            \
-    X(container_origin, 2)                                                     \
-    X(owner_edge, 2)                                                           \
-    X(owner_reaches, 2)                                                        \
     X(contains_fnptr, 1)                                                       \
     X(retain_edge, 3)                                                          \
     X(retain_path, 3)                                                          \

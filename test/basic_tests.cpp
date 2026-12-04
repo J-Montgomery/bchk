@@ -977,7 +977,42 @@ TEST(OwnershipRoots, TwoNodeCycleIsRejected) {
                    "void f(void) { struct N *OWNER a = alloc(sizeof *a);"
                    " struct N *OWNER b = alloc(sizeof *b);"
                    " a->next = b; b->next = a; }",
+                   "err_use_after_move");
+}
+
+TEST(OwnershipRoots, DirectSelfStoreIsRejected) {
+    expectRejected("struct N { struct N *OWNER next; };"
+                   "void *OWNER alloc(unsigned long n);"
+                   "void f(void) { struct N *OWNER p = alloc(sizeof *p);"
+                   " p->next = p; }",
                    "err_owner_cycle");
+}
+
+TEST(OwnershipRoots, DeepStoreCycleIsRejected) {
+    expectRejected("struct N { struct N *OWNER next;"
+                   " struct N *OWNER prev; };"
+                   "void *OWNER alloc(unsigned long n);"
+                   "void f(void) { struct N *OWNER p = alloc(sizeof *p);"
+                   " struct N *OWNER q = alloc(sizeof *q);"
+                   " p->next = q; p->next->prev = p; }",
+                   "err_owner_cycle");
+}
+
+TEST(OwnershipRoots, StoreThroughBorrowedOwnerIsRejected) {
+    expectRejected("struct N { struct N *OWNER next; };"
+                   "void *OWNER alloc(unsigned long n);"
+                   "void f(void) { struct N *OWNER a = alloc(sizeof *a);"
+                   " struct N *MUT_BORROW c = a; c->next = a; }",
+                   "err_borrow_moved");
+}
+
+TEST(OwnershipRoots, CycleThroughCallIsRejected) {
+    expectRejected("struct N { struct N *OWNER next; };"
+                   "void *OWNER alloc(unsigned long n);"
+                   "void link(struct N *MUT_BORROW a, struct N *OWNER b);"
+                   "void f(void) { struct N *OWNER x = alloc(sizeof *x);"
+                   " x->next = 0; link(x, x); }",
+                   "err_sequencing");
 }
 
 TEST(OwnershipRoots, DiscardingOwnerSlotLosesRoot) {
@@ -1679,7 +1714,7 @@ const std::string libc_alloc_summary =
     "DESTROY void free(void *OWNER p);\n";
 }
 
-TEST(FreshAllocation, ListPushKeepsTheNewPointeeState) {
+TEST(FreshAllocation, ListPushIsAccepted) {
     const Report report = analyzeWithSummary(
         "struct node { struct node *OWNER next; };"
         "void *OWNER alloc(unsigned long n);"
@@ -1691,8 +1726,57 @@ TEST(FreshAllocation, ListPushKeepsTheNewPointeeState) {
         "  c->next = head; head = c; }"
         " return head; }",
         "", "freshlistpush");
-    EXPECT_FALSE(relationPresent(report, "err_lost_root"));
-    EXPECT_TRUE(relationPresent(report, "err_owner_cycle"));
+    EXPECT_TRUE(report.verified);
+    EXPECT_TRUE(report.errors.empty());
+}
+
+TEST(FreshAllocation, ListDropIsRejected) {
+    expectRejected("struct node { struct node *OWNER next; };"
+                   "void *OWNER alloc(unsigned long n);"
+                   "void f(int n) { struct node *OWNER head = 0;"
+                   " for (int i = 0; i < n; i++) {"
+                   "  struct node *OWNER c = alloc(sizeof *c);"
+                   "  c->next = head; head = c; }"
+                   " (void)head; }",
+                   "err_leak");
+}
+
+TEST(FreshAllocation, InitStoreAfterMallocIsAccepted) {
+    expectSafe("struct N { struct N *OWNER next; };"
+               "void *OWNER alloc(unsigned long n);"
+               "DESTROY void node_free(struct N *OWNER n);"
+               "void f(void) { struct N *OWNER c = alloc(sizeof *c);"
+               " struct N *OWNER d = alloc(sizeof *d);"
+               " c->next = d; node_free(c); }");
+}
+
+TEST(FreshAllocation, SecondStoreToMallocFieldIsRejected) {
+    expectRejected("struct N { struct N *OWNER next; };"
+                   "void *OWNER alloc(unsigned long n);"
+                   "DESTROY void node_free(struct N *OWNER n);"
+                   "void f(void) { struct N *OWNER c = alloc(sizeof *c);"
+                   " c->next = 0; c->next = 0; node_free(c); }",
+                   "err_owner_write");
+}
+
+TEST(FreshAllocation, StoreAfterMovingFieldOutIsAccepted) {
+    expectSafe("struct N { struct N *OWNER next; };"
+               "void *OWNER alloc(unsigned long n);"
+               "DESTROY void node_free(struct N *OWNER n);"
+               "void f(void) { struct N *OWNER c = alloc(sizeof *c);"
+               " struct N *OWNER d = alloc(sizeof *d);"
+               " c->next = d; struct N *OWNER e = c->next;"
+               " c->next = 0; node_free(e); node_free(c); }");
+}
+
+TEST(FreshAllocation, StoreToCallocFieldIsRejected) {
+    const Report report = analyzeWithSummary(
+        "#include <stdlib.h>\n"
+        "struct node { struct node *OWNER next; };"
+        "void f(void) { struct node *OWNER c = calloc(1, sizeof *c);"
+        " c->next = 0; free(c); }",
+        libc_alloc_summary, "freshcallocstore");
+    EXPECT_TRUE(relationPresent(report, "err_owner_write"));
 }
 
 TEST(FreshAllocation, ReadOfMallocFieldAfterBindIsRejected) {

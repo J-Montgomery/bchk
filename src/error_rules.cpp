@@ -419,7 +419,7 @@ void buildErrorRules(Database &db, Interner &interner) {
             db.cfg_edge(From, To));
     DL_RULE(db.query, (From, To),
             db.flow_edge(From, To) <= db.cfg_edge(From, To),
-            !db.exit_edge(From, To));
+            !db.exit_edge(From, To), !db.declarator_init_order(From, To));
     DL_RULE(db.query, (From, To),
             db.flow_edge(From, To) <= db.eval_edge(From, To));
     DL_RULE(db.query, (From, To),
@@ -507,6 +507,20 @@ void buildErrorRules(Database &db, Interner &interner) {
             db.deref_base(Child, Base) <=
                 db.place_index(Child, Parent, Index),
             db.deref_base(Parent, Base));
+
+    DL_RULE(db.query, (Deref, Slot),
+            db.under_deref(Deref, Slot) <= db.place_deref(Deref, Slot));
+    DL_RULE(db.query, (Child, Parent, Field, Slot),
+            db.under_deref(Child, Slot) <=
+                db.place_field(Child, Parent, Field),
+            db.under_deref(Parent, Slot));
+    DL_RULE(db.query, (Child, Parent, Index, Slot),
+            db.under_deref(Child, Slot) <=
+                db.place_index(Child, Parent, Index),
+            db.under_deref(Parent, Slot));
+    DL_RULE(db.query, (Child, Parent, Slot),
+            db.under_deref(Child, Slot) <= db.place_deref(Child, Parent),
+            db.under_deref(Parent, Slot));
 
     DL_RULE(db.query, (Place, Base, Index),
             db.place_weak(Place) <= db.place_index(Place, Base, Index),
@@ -827,6 +841,12 @@ void buildErrorRules(Database &db, Interner &interner) {
     DL_RULE(db.query, (Point, Place),
             db.unmoved_after(Point, Place) <= db.unmoved_before(Point, Place),
             !db.moved_target(Point, Place));
+    DL_RULE(db.query, (Point, Place, Value),
+            db.init_store(Point, Place) <= db.event_store(Point, Place, Value),
+            db.uninit_before(Point, Place), !db.live_before(Point, Place));
+    DL_RULE(db.query, (Point, Place, Value),
+            db.init_store(Point, Place) <= db.event_store(Point, Place, Value),
+            db.moved_before(Point, Place), !db.live_before(Point, Place));
     DL_RULE(db.query, (Fn, Entry, Place, Value),
             db.unmoved_after(Entry, Place) <= db.fn_entry(Fn, Entry),
             db.param_entry(Place, Fn, Entry), db.param_value(Place, Value),
@@ -1741,37 +1761,18 @@ void buildErrorRules(Database &db, Interner &interner) {
                 !db.type_has_destroy(Pointee),
                 !db.release_cleared(Mid, Deref, Field),
                 db.decl_name(Fn, Name));
-    DL_RULE(db.query, (Place, Base, Point, Container, Value, Before, Held),
-            db.container_origin(Place, Container) <=
-                db.event_store(Point, Place, Value), db.owner_place(Place),
-                db.deref_base(Place, Base),
-                db.flow_edge(Before, Point), db.slot_holds(Before, Base, Held),
-                db.value_origin_of(Held, Container),
-                db.alloc_result(Container));
-    DL_RULE(db.query, (Point, Place, Value, Container, Child),
-            db.owner_edge(Container, Child) <=
-                db.event_store(Point, Place, Value), db.owner_place(Place),
-                db.container_origin(Place, Container),
-                db.value_origin_of(Value, Child), db.alloc_result(Child));
-    DL_RULE(db.query, (Container, Child),
-            db.owner_reaches(Container, Child) <=
-                db.owner_edge(Container, Child));
-    DL_RULE(db.query, (Container, Grand, Middle),
-            db.owner_reaches(Container, Grand) <=
-                db.owner_reaches(Container, Middle),
-                db.owner_edge(Middle, Grand));
-    DL_RULE(db.query, (Point, Place, Value, Container, Name),
+    DL_RULE(db.query, (Point, Place, Value, Slot, Rhs, Load, Name),
             db.err_owner_cycle(Point, Name) <=
                 db.event_store(Point, Place, Value), db.owner_place(Place),
-                db.container_origin(Place, Container),
-                db.value_origin_of(Value, Container),
+                db.assign_value(Value, Point, Place, Rhs),
+                db.under_deref(Place, Slot), db.event_load(Load, Slot, Rhs),
                 db.slot_name(Place, Name));
-    DL_RULE(db.query, (Point, Place, Value, Container, Child, Name),
+    DL_RULE(db.query, (Point, Place, Value, Slot, Rhs, Root, Load, Name),
             db.err_owner_cycle(Point, Name) <=
                 db.event_store(Point, Place, Value), db.owner_place(Place),
-                db.container_origin(Place, Container),
-                db.value_origin_of(Value, Child), db.alloc_result(Child),
-                db.owner_reaches(Child, Container),
+                db.assign_value(Value, Point, Place, Rhs),
+                db.under_deref(Place, Slot), db.value_root(Rhs, Root),
+                db.event_load(Load, Slot, Root),
                 db.slot_name(Place, Name));
     DL_RULE(db.query, (Point, Place, Value, Before, Old, Name),
             db.err_lost_root(Point, Name) <=
@@ -2100,6 +2101,12 @@ void buildErrorRules(Database &db, Interner &interner) {
                 db.event_load(Point, Slot, Value),
             db.slot_alias(Point, Slot, Origin), db.mut_borrow_place(Slot),
             db.pointer_slot(Slot));
+    DL_RULE(db.query, (Point, Slot, Value, Place, Origin),
+            db.use_mutable(Point, Slot, Origin) <=
+                db.event_store(Point, Place, Value),
+            db.deref_base(Place, Slot),
+            db.slot_alias(Point, Slot, Origin), db.mut_borrow_place(Slot),
+            db.pointer_slot(Slot));
     DL_RULE(db.query, (Point, Slot, Value),
             db.shared_value(Value) <= db.event_load(Point, Slot, Value),
             db.borrow_place(Slot), db.pointer_slot(Slot));
@@ -2217,6 +2224,7 @@ void buildErrorRules(Database &db, Interner &interner) {
                 db.event_store(Point, Slot, Value),
             db.mutable_loan(Point, LoanSlot, Origin),
             db.place_overlap(Slot, Origin),
+            !db.deref_base(Slot, LoanSlot),
             db.demand_mutable(Point, LoanSlot, Origin),
             db.slot_name(Slot, Name));
     DL_RULE(db.query, (Point, Slot, Value, LoanSlot, Origin, Name),
@@ -2652,6 +2660,7 @@ void buildErrorRules(Database &db, Interner &interner) {
             db.err_owner_write(Point, Name) <=
                 db.event_store(Point, Place, Value),
             db.deref_base(Place, Base), db.owner_place(Base),
+            !db.init_store(Point, Place),
             db.slot_name(Base, Name));
     DL_RULE(db.query, (Point, Name, Place, Value, Base, Origin, LoanSlot),
             db.err_mut_conflict(Point, Name) <=

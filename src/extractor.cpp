@@ -1672,6 +1672,9 @@ Points FactExtractorVisitor::declaratorPoints(const VarDecl *vd) {
     recordLoc(points.start, vd->getSourceRange());
     recordLoc(points.mid, vd->getSourceRange());
     facts.cfg_edge.push_back({points.start, points.mid});
+    if (vd->hasInit()) {
+        facts.declarator_init_order.push_back({points.start, points.mid});
+    }
     declarator_pts[vd] = points;
     return points;
 }
