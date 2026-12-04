@@ -1715,6 +1715,9 @@ const std::string libc_alloc_summary =
     "void *OWNER malloc(size_t n);\n"
     "void *OWNER calloc(size_t n, size_t m) INIT(return(null));\n"
     "DESTROY void free(void *OWNER p);\n";
+const std::string fresh_alloc_summary =
+    "#include <stddef.h>\n"
+    "void *OWNER alloc(unsigned long n);\n";
 }
 
 TEST(FreshAllocation, ListPushIsAccepted) {
@@ -1728,7 +1731,7 @@ TEST(FreshAllocation, ListPushIsAccepted) {
         "  struct node *OWNER c = alloc(sizeof *c);"
         "  c->next = head; head = c; }"
         " return head; }",
-        "", "freshlistpush");
+        fresh_alloc_summary, "freshlistpush");
     EXPECT_TRUE(report.verified);
     EXPECT_TRUE(report.errors.empty());
 }
@@ -1745,12 +1748,16 @@ TEST(FreshAllocation, ListDropIsRejected) {
 }
 
 TEST(FreshAllocation, InitStoreAfterMallocIsAccepted) {
-    expectSafe("struct N { struct N *OWNER next; };"
-               "void *OWNER alloc(unsigned long n);"
-               "DESTROY void node_free(struct N *OWNER n);"
-               "void f(void) { struct N *OWNER c = alloc(sizeof *c);"
-               " struct N *OWNER d = alloc(sizeof *d);"
-               " c->next = d; node_free(c); }");
+    const Report report = analyzeWithSummary(
+        "struct N { struct N *OWNER next; };"
+        "void *OWNER alloc(unsigned long n);"
+        "DESTROY void node_free(struct N *OWNER n);"
+        "void f(void) { struct N *OWNER c = alloc(sizeof *c);"
+        " struct N *OWNER d = alloc(sizeof *d);"
+        " c->next = d; node_free(c); }",
+        fresh_alloc_summary, "freshinitstore");
+    EXPECT_TRUE(report.verified);
+    EXPECT_TRUE(report.errors.empty());
 }
 
 TEST(FreshAllocation, SecondStoreToMallocFieldIsRejected) {
@@ -1763,13 +1770,17 @@ TEST(FreshAllocation, SecondStoreToMallocFieldIsRejected) {
 }
 
 TEST(FreshAllocation, StoreAfterMovingFieldOutIsAccepted) {
-    expectSafe("struct N { struct N *OWNER next; };"
-               "void *OWNER alloc(unsigned long n);"
-               "DESTROY void node_free(struct N *OWNER n);"
-               "void f(void) { struct N *OWNER c = alloc(sizeof *c);"
-               " struct N *OWNER d = alloc(sizeof *d);"
-               " c->next = d; struct N *OWNER e = c->next;"
-               " c->next = 0; node_free(e); node_free(c); }");
+    const Report report = analyzeWithSummary(
+        "struct N { struct N *OWNER next; };"
+        "void *OWNER alloc(unsigned long n);"
+        "DESTROY void node_free(struct N *OWNER n);"
+        "void f(void) { struct N *OWNER c = alloc(sizeof *c);"
+        " struct N *OWNER d = alloc(sizeof *d);"
+        " c->next = d; struct N *OWNER e = c->next;"
+        " c->next = 0; node_free(e); node_free(c); }",
+        fresh_alloc_summary, "freshmovefield");
+    EXPECT_TRUE(report.verified);
+    EXPECT_TRUE(report.errors.empty());
 }
 
 TEST(FreshAllocation, StoreToCallocFieldIsRejected) {
@@ -1783,11 +1794,13 @@ TEST(FreshAllocation, StoreToCallocFieldIsRejected) {
 }
 
 TEST(FreshAllocation, ReadOfMallocFieldAfterBindIsRejected) {
-    expectRejected("struct node { struct node *OWNER next; };"
-                   "void *OWNER alloc(unsigned long n);"
-                   "void f(void) { struct node *OWNER c = alloc(sizeof *c);"
-                   " (void)c->next; }",
-                   "err_use_after_move");
+    const Report report = analyzeWithSummary(
+        "struct node { struct node *OWNER next; };"
+        "void *OWNER alloc(unsigned long n);"
+        "void f(void) { struct node *OWNER c = alloc(sizeof *c);"
+        " (void)c->next; }",
+        fresh_alloc_summary, "freshreadfield");
+    EXPECT_TRUE(relationPresent(report, "err_use_after_move"));
 }
 
 TEST(FreshAllocation, ReleaseOfUnwrittenMallocOwnerFieldIsAccepted) {
@@ -2644,7 +2657,6 @@ TEST(Catalog, Ret007BorrowedSubobjectResultIsTracked) {
 }
 
 TEST(Catalog, Ret008OwnerMovedWhileBorrowedIsRejected) {
-    GTEST_SKIP() << "escaped out-parameter loan demand is not modelled";
     expectRejected("void *OWNER malloc(unsigned long n);"
                    "int *OWNER f(int *BORROW *MUT_BORROW out) {"
                    " int *OWNER p = malloc(4); *out = p; return p; }",
@@ -2682,13 +2694,96 @@ TEST(Catalog, Ret012StructReturnOwnerFieldIsTransferred) {
 }
 
 TEST(Catalog, Ret012StructReturnLocalBorrowIsRejected) {
-    GTEST_SKIP() << "field-wise loan transfer for returned records is"
-                    " not modelled";
     expectRejected("void *OWNER malloc(unsigned long n);"
                    "struct S { int *BORROW p; int *OWNER o; };"
                    "struct S mk(void) { int x = 0;"
                    " struct S s = { &x, malloc(4) }; return s; }",
                    "err_dangling_ret");
+}
+
+TEST(Catalog, Ret012StructReturnBorrowOfLocalArrayElementIsRejected) {
+    expectRejected("struct S { int *BORROW p; };"
+                   "struct S f(void) { int a[2] = {0, 0};"
+                   " struct S s = { &a[1] }; return s; }",
+                   "err_dangling_ret");
+}
+
+TEST(LocalRecordLeaks, OwnerFieldAtScopeEndIsRejected) {
+    expectRejected("void *OWNER malloc(unsigned long n);"
+                   "struct S { int *OWNER p; };"
+                   "void f(void) { struct S a; a.p = malloc(4); }",
+                   "err_leak");
+}
+
+TEST(LocalRecordLeaks, InitializedOwnerFieldAtScopeEndIsRejected) {
+    expectRejected("void *OWNER malloc(unsigned long n);"
+                   "struct S { int *OWNER p; };"
+                   "void g(void) { struct S a = { malloc(4) }; }",
+                   "err_leak");
+}
+
+TEST(LocalRecordLeaks, NestedOwnerFieldAtScopeEndIsRejected) {
+    expectRejected("void *OWNER malloc(unsigned long n);"
+                   "struct I { int *OWNER p; };"
+                   "struct O { struct I i; };"
+                   "void f(void) { struct O o; o.i.p = malloc(4); }",
+                   "err_leak");
+}
+
+TEST(LocalRecordLeaks, ArrayElementOwnerFieldAtScopeEndIsRejected) {
+    expectRejected("void *OWNER malloc(unsigned long n);"
+                   "struct S { int *OWNER p; };"
+                   "void f(void) { struct S a[2]; a[0].p = malloc(4); }",
+                   "err_leak");
+}
+
+TEST(LocalRecordLeaks, ReturnedRecordOwnerFieldIsTransferred) {
+    expectSafe("void *OWNER malloc(unsigned long n);"
+               "DESTROY void free(void *OWNER p);"
+               "struct S { int *OWNER p; };"
+               "struct S mk(void) { struct S s = { malloc(4) }; return s; }"
+               "void f(void) { struct S s = mk(); free(s.p); }");
+}
+
+TEST(LocalRecordLeaks, PassedRecordOwnerFieldIsMoved) {
+    expectSafe("void *OWNER malloc(unsigned long n);"
+               "DESTROY void free(void *OWNER p);"
+               "struct S { int *OWNER p; };"
+               "void take(struct S s) { free(s.p); }"
+               "void f(void) { struct S a = { malloc(4) }; take(a); }");
+}
+
+TEST(LocalRecordLeaks, RecordParameterOwnerFieldIsRejected) {
+    expectRejected("struct S { int *OWNER p; };"
+                   "void byval(struct S s) { (void)s; }",
+                   "err_leak");
+}
+
+TEST(LocalRecordLeaks, EarlyReturnRecordParameterOwnerFieldIsRejected) {
+    expectRejected("DESTROY void free(void *OWNER p);"
+                   "struct S { int *OWNER p; };"
+                   "void f(struct S s, int c) { if (c) return; free(s.p); }",
+                   "err_leak");
+}
+
+TEST(LocalRecordLeaks, ReleasedRecordParameterOwnerFieldIsAccepted) {
+    expectSafe("DESTROY void free(void *OWNER p);"
+               "struct S { int *OWNER p; };"
+               "void byval(struct S s) { free(s.p); }");
+}
+
+TEST(NestedOwner, NullStoreDischargesFieldBeforeRelease) {
+    const Report report = analyzeWithSummary(
+        "#include <stdlib.h>\n"
+        "struct S { int *OWNER p; };"
+        "void f(void) { struct S *OWNER t = malloc(sizeof *t);"
+        " t->p = 0; free(t); }",
+        "#include <stddef.h>\n"
+        "void *OWNER malloc(unsigned long n);\n"
+        "DESTROY void free(void *OWNER p);\n",
+        "nullfieldrelease");
+    EXPECT_TRUE(report.verified);
+    EXPECT_TRUE(report.errors.empty());
 }
 
 TEST(Catalog, Ret013VoidOwnerTypedView) {
@@ -2705,7 +2800,6 @@ TEST(Catalog, Ret013VoidOwnerTypedView) {
 }
 
 TEST(Catalog, Ret013VoidOwnerPointerBearingViewIsRejected) {
-    GTEST_SKIP() << "typed release of an unknown void owner is not tracked";
     expectRejected("void *OWNER make(unsigned long n);"
                    "DESTROY void free(void *OWNER p);"
                    "struct T { int *OWNER p; };"

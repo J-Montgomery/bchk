@@ -2074,6 +2074,7 @@ void FactExtractorVisitor::extractFunction(const FunctionDecl *fd, Sym fn) {
         if (param_type->isPointerType()) {
             pointerPlace(place, param_type->getPointeeType());
         }
+        materializeFields(place, param_type);
         emitVlaSizeEvents(fd->getParamDecl(i)->getType(), entry);
     }
 
@@ -2382,6 +2383,7 @@ void FactExtractorVisitor::decodeDeclarator(const VarDecl *vd, Points points) {
     if (!isAutomaticStorage(vd)) {
         return;
     }
+    materializeFields(place, vd->getType());
     if (typeIsVla(vd->getType())) {
         emitVlaSizeEvents(vd->getType(), points.start);
     }

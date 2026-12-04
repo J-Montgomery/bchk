@@ -233,6 +233,7 @@
     X(noreturn_edge, 2)                                                        \
     X(fall_through, 1)                                                         \
     X(return_point, 1)                                                         \
+    X(returned_place, 3)                                                       \
     X(owner_cast, 1)                                                           \
     X(mut_cast, 1)                                                             \
     X(demand_shared, 3)                                                        \
@@ -306,6 +307,7 @@
     X(release_fn, 1)                                                           \
     X(alloc_result, 1)                                                         \
     X(alloc_value, 1)                                                          \
+    X(owner_token, 1)                                                          \
     X(call_result_origin, 2)                                                   \
     X(fresh_alloc, 1)                                                          \
     X(null_alloc, 1)                                                           \
