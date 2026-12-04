@@ -55,6 +55,7 @@ void buildErrorRules(Database &db, Interner &interner) {
     const Sym form_extern_inline = interner.intern("extern_inline_definition");
     const Sym complete_false = interner.intern("false");
     const Sym external_linkage = interner.intern("external");
+    const Sym literal_storage = interner.intern("literal");
 
     auto is_outer_level = [level0](Sym level) { return level == level0; };
     auto is_user_provenance = [system](Sym prov) { return prov != system; };
@@ -128,6 +129,9 @@ void buildErrorRules(Database &db, Interner &interner) {
     };
     auto is_mutable_role = [mut_borrow_role](Sym role) {
         return role == mut_borrow_role;
+    };
+    auto is_literal_storage = [literal_storage](Sym kind) {
+        return kind == literal_storage;
     };
     auto is_frame_form = [form_local, form_parameter](Sym form) {
         return form == form_local || form == form_parameter;
@@ -2325,6 +2329,44 @@ void buildErrorRules(Database &db, Interner &interner) {
             db.demand_mutable(Point, Slot, Origin) <=
                 db.event_store(Point, Place, Value), db.deref_base(Place, Slot),
                 db.mutable_subtree_loan(Point, Slot, Origin));
+    DL_RULE(db.query, (Use, ReadPlace, Value, Call, Fn, Start, Mid, SourceIndex,
+                      TargetIndex, SourceValue, Origin, TargetPlace, SourceParam,
+                      Level, Role),
+            db.demand_mutable(Use, TargetPlace, Origin) <=
+                db.fn_call(Call, Fn, Start), db.value_point(Call, Mid),
+                db.after(Mid, Use),
+                db.event_load(Use, ReadPlace, Value),
+                db.place_within(ReadPlace, TargetPlace),
+                !db.pointer_slot(TargetPlace),
+                db.effective_bound(Fn, SourceIndex, TargetIndex),
+                db.call_arg(Call, SourceIndex, SourceValue),
+                db.value_origin_of(SourceValue, Origin),
+                db.fn_param(Fn, SourceIndex, SourceParam),
+                db.role_resolved(SourceParam, Level, Role),
+                df::datalog::where<Level>(is_outer_level),
+                df::datalog::where<Role>(is_mutable_role),
+                db.call_arg_address(Call, TargetIndex),
+                db.call_arg_place(Call, TargetIndex, TargetPlace));
+    DL_RULE(db.query, (Point, StorePlace, Value, Call, Fn, Start, Mid,
+                      SourceIndex, TargetIndex, SourceValue, Origin, TargetPlace,
+                      SourceParam, Level, Role, Name),
+            db.err_mut_conflict(Point, Name) <=
+                db.fn_call(Call, Fn, Start), db.value_point(Call, Mid),
+                db.after(Mid, Point),
+                db.event_store(Point, StorePlace, Value),
+                db.demand_mutable(Point, TargetPlace, Origin),
+                db.place_overlap(StorePlace, Origin),
+                !db.pointer_slot(TargetPlace),
+                db.effective_bound(Fn, SourceIndex, TargetIndex),
+                db.call_arg(Call, SourceIndex, SourceValue),
+                db.value_origin_of(SourceValue, Origin),
+                db.fn_param(Fn, SourceIndex, SourceParam),
+                db.role_resolved(SourceParam, Level, Role),
+                df::datalog::where<Level>(is_outer_level),
+                df::datalog::where<Role>(is_mutable_role),
+                db.call_arg_address(Call, TargetIndex),
+                db.call_arg_place(Call, TargetIndex, TargetPlace),
+                db.slot_name(StorePlace, Name));
     DL_RULE(db.query, (Point, Place, Value),
             db.generation(Point, Place) <= db.event_bind(Point, Place, Value),
             db.uninit_value(Value));
@@ -2389,6 +2431,19 @@ void buildErrorRules(Database &db, Interner &interner) {
             db.place_overlap(Slot, Origin),
             db.demand_shared(Point, LoanSlot, Origin),
             db.slot_name(Slot, Name));
+    DL_RULE(db.query, (Point, Slot, Origin, Kind, Name),
+            db.err_mutated_borrow(Point, Name) <=
+                db.mutable_loan(Point, Slot, Origin),
+            db.place_storage(Origin, Kind),
+            df::datalog::where<Kind>(is_literal_storage),
+            db.slot_name(Slot, Name));
+    DL_RULE(db.query, (Point, Place, Value, Storage, Kind, Name),
+            db.err_mutated_borrow(Point, Name) <=
+                db.event_store(Point, Place, Value),
+            db.place_within(Place, Storage),
+            db.place_storage(Storage, Kind),
+            df::datalog::where<Kind>(is_literal_storage),
+            db.slot_name(Place, Name));
     DL_RULE(db.query, (Point, Slot, Value, Origin, LoanSlot, Name),
             db.err_mut_conflict(Point, Name) <=
                 db.event_store(Point, Slot, Value),
@@ -2404,6 +2459,25 @@ void buildErrorRules(Database &db, Interner &interner) {
             db.place_within(Slot, Origin),
             db.demand_mutable(Point, LoanSlot, Origin),
             db.slot_name(Slot, Name));
+    DL_RULE(db.query, (Point, SharedSlot, SharedOrigin, MutSlot, MutOrigin,
+                      Name),
+            db.err_mut_conflict(Point, Name) <=
+                db.shared_loan(Point, SharedSlot, SharedOrigin),
+            db.demand_shared(Point, SharedSlot, SharedOrigin),
+            db.mutable_loan(Point, MutSlot, MutOrigin),
+            db.demand_mutable(Point, MutSlot, MutOrigin),
+            db.place_overlap(SharedOrigin, MutOrigin),
+            db.slot_name(MutSlot, Name));
+    DL_RULE(db.query, (Point, FirstSlot, FirstOrigin, SecondSlot, SecondOrigin,
+                      Name),
+            db.err_mut_conflict(Point, Name) <=
+                db.mutable_loan(Point, FirstSlot, FirstOrigin),
+            db.demand_mutable(Point, FirstSlot, FirstOrigin),
+            db.mutable_loan(Point, SecondSlot, SecondOrigin),
+            db.demand_mutable(Point, SecondSlot, SecondOrigin),
+            df::datalog::where<FirstSlot, SecondSlot>(points_differ),
+            db.place_overlap(FirstOrigin, SecondOrigin),
+            db.slot_name(FirstSlot, Name));
     DL_RULE(db.query, (Point, Slot, Before, Origin, LoanSlot, Name),
             db.err_borrow_moved(Point, Name) <= db.move_source(Point, Slot),
             db.owner_place(Slot), db.flow_edge(Before, Point),
@@ -2542,6 +2616,54 @@ void buildErrorRules(Database &db, Interner &interner) {
             db.call_mutable(Mid, Origin),
             db.place_overlap(EffectPlace, Origin),
             db.slot_name(EffectPlace, Name));
+    DL_RULE(db.query, (Mid, Call, Fn, Start, FirstIndex, FirstPlace, FirstBase,
+                      FirstConstant, SecondIndex, SecondPlace, SecondBase,
+                      SecondConstant, Param, Level, Role, Name),
+            db.err_mut_conflict(Mid, Name) <=
+                db.fn_call(Call, Fn, Start), db.value_point(Call, Mid),
+            db.call_arg_place(Call, FirstIndex, FirstPlace),
+            db.fn_param(Fn, FirstIndex, Param),
+            db.role_resolved(Param, Level, Role),
+            df::datalog::where<Level>(is_outer_level),
+            df::datalog::where<Role>(is_mutable_role),
+            db.place_index(FirstPlace, FirstBase, FirstConstant),
+            db.call_arg_place(Call, SecondIndex, SecondPlace),
+            db.place_index(SecondPlace, SecondBase, SecondConstant),
+            df::datalog::where<FirstIndex, SecondIndex>(points_differ),
+            db.place_overlap(FirstBase, SecondBase),
+            db.slot_name(FirstPlace, Name));
+    DL_RULE(db.query, (Mid, Call, Fn, Start, FirstIndex, FirstPlace, FirstParam,
+                      FirstLevel, FirstRole, FirstDeref, SecondIndex,
+                      SecondValue, SecondOrigin, Name),
+            db.err_mut_conflict(Mid, Name) <=
+                db.fn_call(Call, Fn, Start), db.value_point(Call, Mid),
+            db.call_arg_place(Call, FirstIndex, FirstPlace),
+            db.fn_param(Fn, FirstIndex, FirstParam),
+            db.role_resolved(FirstParam, FirstLevel, FirstRole),
+            df::datalog::where<FirstLevel>(is_outer_level),
+            df::datalog::where<FirstRole>(is_mutable_role),
+            db.place_deref(FirstDeref, FirstPlace),
+            db.call_arg(Call, SecondIndex, SecondValue),
+            db.value_origin_of(SecondValue, SecondOrigin),
+            db.place_within(SecondOrigin, FirstDeref),
+            df::datalog::where<FirstIndex, SecondIndex>(points_differ),
+            db.slot_name(FirstPlace, Name));
+    DL_RULE(db.query, (Mid, Call, Fn, Start, FirstIndex, FirstPlace, FirstDeref,
+                      SecondIndex, SecondParam, SecondLevel, SecondRole,
+                      SecondValue, SecondOrigin, Name),
+            db.err_mut_conflict(Mid, Name) <=
+                db.fn_call(Call, Fn, Start), db.value_point(Call, Mid),
+            db.call_arg_place(Call, FirstIndex, FirstPlace),
+            db.place_deref(FirstDeref, FirstPlace),
+            db.call_arg(Call, SecondIndex, SecondValue),
+            db.fn_param(Fn, SecondIndex, SecondParam),
+            db.role_resolved(SecondParam, SecondLevel, SecondRole),
+            df::datalog::where<SecondLevel>(is_outer_level),
+            df::datalog::where<SecondRole>(is_mutable_role),
+            db.value_origin_of(SecondValue, SecondOrigin),
+            db.place_within(SecondOrigin, FirstDeref),
+            df::datalog::where<FirstIndex, SecondIndex>(points_differ),
+            db.slot_name(FirstPlace, Name));
 
     DL_RULE(db.query, (Point, Slot, Value, Origin, Name),
             db.err_uaf(Point, Name) <= db.event_load(Point, Slot, Value),

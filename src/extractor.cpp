@@ -131,6 +131,73 @@ const char *roleFromTag(std::string_view tag) {
     return nullptr;
 }
 
+bool typeHasPointer(clang::QualType qt) {
+    if (qt.isNull()) {
+        return false;
+    }
+    if (qt->isPointerType()) {
+        return true;
+    }
+    if (const clang::ArrayType *array = qt->getAsArrayTypeUnsafe()) {
+        return typeHasPointer(array->getElementType());
+    }
+    if (const auto *alias = qt->getAs<clang::TypedefType>()) {
+        return typeHasPointer(alias->getDecl()->getUnderlyingType());
+    }
+    if (const auto *elaborated = qt->getAs<clang::ElaboratedType>()) {
+        return typeHasPointer(elaborated->getNamedType());
+    }
+    if (const auto *attributed = qt->getAs<clang::AttributedType>()) {
+        return typeHasPointer(attributed->getModifiedType());
+    }
+    if (const auto *record = qt->getAs<clang::RecordType>()) {
+        const clang::RecordDecl *decl = record->getDecl();
+        if (!decl->isCompleteDefinition()) {
+            return true;
+        }
+        for (const clang::FieldDecl *field : decl->fields()) {
+            if (typeHasPointer(field->getType())) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+unsigned pointerDepth(clang::QualType qt) {
+    unsigned depth = 0;
+    clang::QualType current = qt;
+    for (unsigned guard = 0; guard < 64 && !current.isNull(); ++guard) {
+        if (const auto *decayed = current->getAs<clang::DecayedType>()) {
+            ++depth;
+            current = decayed->getPointeeType();
+            continue;
+        }
+        if (const auto *pointer = current->getAs<clang::PointerType>()) {
+            if (pointer->getPointeeType()->isFunctionType()) {
+                break;
+            }
+            ++depth;
+            current = pointer->getPointeeType();
+            continue;
+        }
+        if (const auto *attributed = current->getAs<clang::AttributedType>()) {
+            current = attributed->getModifiedType();
+            continue;
+        }
+        if (const auto *alias = current->getAs<clang::TypedefType>()) {
+            current = alias->getDecl()->getUnderlyingType();
+            continue;
+        }
+        if (const auto *elaborated = current->getAs<clang::ElaboratedType>()) {
+            current = elaborated->getNamedType();
+            continue;
+        }
+        break;
+    }
+    return depth;
+}
+
 bool deniedBuiltin(std::string_view name) {
     return name == "__builtin_object_size" ||
            name == "__builtin_dynamic_object_size" ||
@@ -3979,12 +4046,71 @@ void FactExtractorVisitor::parseLifetimeBound(const PendingAnnotation &entry) {
         fail(entry.point, "lifetime bound on a non-pointer parameter");
         return;
     }
+    const Sym level0 = interner.intern("level:0");
+    const Sym owner_role_sym = interner.intern("owner");
+    const Sym mut_borrow_role_sym = interner.intern("mut_borrow");
+    const Sym param_place = placeForVar(param);
+    Sym source_role = -1;
+    for (const auto &role_entry : facts.pointer_role) {
+        if (role_entry[0] == param_place && role_entry[1] == level0) {
+            source_role = role_entry[2];
+            break;
+        }
+    }
+    if (source_role == owner_role_sym) {
+        fail(entry.point, "lifetime bound on an owner parameter");
+        return;
+    }
     const Sym fn = functionSym(entry.fn);
     const Sym source = argIndexSym(interner, param->getFunctionScopeIndex());
     for (const std::string &target : splitTopLevel(inner, ',')) {
         if (target.empty()) {
             fail(entry.point, "empty lifetime bound target");
             continue;
+        }
+        const std::string name = trim(target);
+        if (name == "return") {
+            if (!typeHasPointer(entry.fn->getReturnType())) {
+                fail(entry.point,
+                     "lifetime bound return target on a result without a "
+                     "pointer");
+                continue;
+            }
+        } else if (!name.empty() && name.front() != '@') {
+            const clang::ParmVarDecl *target_param = nullptr;
+            for (unsigned i = 0; i < entry.fn->getNumParams(); ++i) {
+                if (entry.fn->getParamDecl(i)->getNameAsString() == name) {
+                    target_param = entry.fn->getParamDecl(i);
+                    break;
+                }
+            }
+            if (target_param != nullptr) {
+                if (target_param == param) {
+                    fail(entry.point,
+                         "lifetime bound targets its own parameter");
+                    continue;
+                }
+                const Sym target_place = placeForVar(target_param);
+                Sym target_role = -1;
+                for (const auto &role_entry : facts.pointer_role) {
+                    if (role_entry[0] == target_place &&
+                        role_entry[1] == level0) {
+                        target_role = role_entry[2];
+                        break;
+                    }
+                }
+                if (target_role != mut_borrow_role_sym) {
+                    fail(entry.point,
+                         "lifetime bound target is not a mutable borrow "
+                         "parameter");
+                    continue;
+                }
+                if (pointerDepth(target_param->getOriginalType()) > 2) {
+                    fail(entry.point,
+                         "lifetime bound target has several pointer levels");
+                    continue;
+                }
+            }
         }
         const Sym resolved = resolveTarget(entry, target);
         if (resolved >= 0) {

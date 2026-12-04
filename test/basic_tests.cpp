@@ -506,8 +506,9 @@ TEST(LoanCycles, OneWayBoundIsAccepted) {
                " int *MUT_BORROW c LIFETIME_BOUND(a));");
 }
 
-TEST(LoanCycles, SelfBoundIsNotACycle) {
-    expectSafe("void self(int *MUT_BORROW a LIFETIME_BOUND(a));");
+TEST(LoanCycles, SelfBoundIsRejected) {
+    expectRejected("void self(int *MUT_BORROW a LIFETIME_BOUND(a));",
+                   "err_extract");
 }
 
 TEST(GlobalEffects, MovedGlobalOwnerMustBeRestored) {
@@ -2257,4 +2258,233 @@ TEST(Catalog, Life021ReallocGrowthIsRejected) {
         " int *BORROW p = b[3]; (void)p; }",
         summary, "life021");
     EXPECT_TRUE(relationPresent(report, "err_invalidate_type"));
+}
+
+TEST(Catalog, Loan002ArrayToPointerDecayIsRejected) {
+    expectRejected("int *BORROW f(void) { int a[4] = {0}; return a; }",
+                   "err_dangling_ret");
+    expectRejected("int *BORROW g(void) { int buf[4]; return buf + 1; }",
+                   "err_dangling_ret");
+}
+
+TEST(Catalog, Loan003SecondMutableBorrowIsRejected) {
+    expectRejected("int x;"
+                   "void f(void) { int *MUT_BORROW a = &x;"
+                   " int *MUT_BORROW b = &x; *a = 1; (void)b; }",
+                   "err_mut_conflict");
+}
+
+TEST(Catalog, Loan006ReadModifyWriteIsRejected) {
+    expectRejected("void *OWNER malloc(unsigned long n);"
+                   "void free(void *OWNER p);"
+                   "void f(void) { int *OWNER o = malloc(8);"
+                   " int *BORROW b = o; free(o); int v = *++b; (void)v; }",
+                   "err_borrow_moved");
+    expectRejected("void f(void) { int x = 0; int *BORROW b = &x; (*b)++; }",
+                   "err_mutated_borrow");
+}
+
+TEST(Catalog, Loan007DistinctFieldsAreAccepted) {
+    expectSafe("typedef struct { int a; int b; } s; s example = {0};"
+               "void f(void) { int *MUT_BORROW a_mut = &example.a;"
+               " int *MUT_BORROW b_mut = &example.b;"
+               " *a_mut = 1; *b_mut = 2; (void)a_mut; (void)b_mut; }");
+}
+
+TEST(Catalog, Loan008ParentAndChildConflict) {
+    expectRejected("typedef struct { int a; int b; } s;"
+                   "void f(void) { s example = {0};"
+                   " s *MUT_BORROW whole = &example;"
+                   " int *BORROW part = &example.a;"
+                   " whole->a = 1; (void)part; }",
+                   "err_mut_conflict");
+    expectRejected("typedef struct { int a; int b; } s;"
+                   "void f(void) { s example = {0};"
+                   " s *MUT_BORROW whole = &example;"
+                   " int *MUT_BORROW part = &example.a;"
+                   " whole->a = 1; (void)part; }",
+                   "err_mut_conflict");
+}
+
+TEST(Catalog, Loan010ArithmeticOnBorrowIsRejected) {
+    expectRejected("int arr[4];"
+                   "void f(void) { int *MUT_BORROW a = &arr[0];"
+                   " int *MUT_BORROW b = &arr[1];"
+                   " int *MUT_BORROW c = a + 1; *b = 1; *c = 2; (void)a; }",
+                   "err_mut_conflict");
+}
+
+TEST(Catalog, Loan011PointerArgumentsShareWholeObject) {
+    expectRejected("void g(int *MUT_BORROW p, int *MUT_BORROW q);"
+                   "int arr[2];"
+                   "void f(void) { g(&arr[0], &arr[1]); }",
+                   "err_mut_conflict");
+    expectRejected("void g(int *BORROW p, int *MUT_BORROW q);"
+                   "int arr[2];"
+                   "void f(void) { g(&arr[0], &arr[1]); }",
+                   "err_mut_conflict");
+}
+
+TEST(Catalog, Loan013MutableStringLiteralIsRejected) {
+    expectRejected("void f(void) { char *MUT_BORROW t = \"abc\"; (void)t; }",
+                   "err_mutated_borrow");
+    expectRejected("void f(void) { \"abc\"[0] = 'x'; }",
+                   "err_mutated_borrow");
+    expectSafe("void f(void) { const char *BORROW ok = \"abc\"; (void)ok; }");
+    expectSafe("void f(void) { char buf[4] = \"abc\";"
+               " buf[0] = 'x'; (void)buf; }");
+}
+
+TEST(Catalog, Loan015AddressOfDereference) {
+    expectRejected("int arr[4];"
+                   "void f(void) { int *BORROW e = arr;"
+                   " int *MUT_BORROW c = &e[2];"
+                   " int *MUT_BORROW d = &e[2]; *c = 1; (void)d; }",
+                   "err_mut_conflict");
+    expectSafe("void *OWNER alloc(unsigned long n);"
+               "DESTROY void release(void *OWNER p);"
+               "void f(void) { int *OWNER m = alloc(4);"
+               " int *OWNER b = &*m; release(b); }");
+}
+
+TEST(Catalog, Loan018InferredBoundChecksCaller) {
+    expectRejected("struct Vec { int *BORROW items[8]; unsigned long n; };"
+                   "void push(struct Vec *MUT_BORROW v,"
+                   " int *BORROW item) { v->items[v->n++] = item; }"
+                   "void f(struct Vec *MUT_BORROW v) {"
+                   " { int x = 1; push(v, &x); }"
+                   " int y = *v->items[0]; (void)y; }",
+                   "err_dangling_borrow");
+}
+
+TEST(Catalog, Loan019InvalidBoundTargetsAreRejected) {
+    expectRejected("void a(int *BORROW p LIFETIME_BOUND(q));",
+                   "err_extract");
+    expectRejected("void b(int *BORROW p LIFETIME_BOUND(p));",
+                   "err_extract");
+    expectRejected("void c(int *BORROW p, int n LIFETIME_BOUND(p));",
+                   "err_extract");
+    expectRejected("void d(int *BORROW p LIFETIME_BOUND(return));",
+                   "err_extract");
+    expectRejected("void e(int *BORROW p LIFETIME_BOUND(q),"
+                   " int *BORROW q);",
+                   "err_extract");
+    expectRejected("void f(int *OWNER p LIFETIME_BOUND(q),"
+                   " int *MUT_BORROW q);",
+                   "err_extract");
+}
+
+TEST(Catalog, Loan021InvarianceBehindMutableTarget) {
+    expectRejected("void put(int *BORROW *MUT_BORROW dst,"
+                   " int *BORROW src LIFETIME_BOUND(dst)) { *dst = src; }"
+                   "int g;"
+                   "void f(void) { int *BORROW keep = &g;"
+                   " { int x = 0; put(&keep, &x); } int v = *keep; (void)v; }",
+                   "err_uaf");
+}
+
+TEST(Catalog, Loan022DanglingFieldAtReturnIsRejected) {
+    expectRejected("struct Vec { int *BORROW items[8]; unsigned long n; };"
+                   "void push(struct Vec *MUT_BORROW v,"
+                   " int *BORROW item LIFETIME_BOUND(v)) {"
+                   " v->items[v->n++] = item; }"
+                   "void f(struct Vec *MUT_BORROW v) {"
+                   " { int x = 1; push(v, &x); } }",
+                   "err_dangling_borrow");
+}
+
+TEST(Catalog, Loan022DeadLoanReplacementIsAccepted) {
+    GTEST_SKIP() << "output initialization through a borrow slot is not "
+                    "inferred";
+    expectSafe("int glob;"
+               "void pick(int *BORROW *MUT_BORROW out,"
+               " int *BORROW src LIFETIME_BOUND(out)) { *out = src; }"
+               "void g(void) { int *BORROW r;"
+               " { int x = 0; pick(&r, &x); } r = &glob;"
+               " int v = *r; (void)v; }");
+}
+
+TEST(Catalog, Loan023MutableSourceFrozenWhileTargetHoldsIt) {
+    expectRejected("struct MSlot { int *MUT_BORROW item; };"
+                   "void keep(struct MSlot *MUT_BORROW v,"
+                   " int *MUT_BORROW m LIFETIME_BOUND(v)) { v->item = m; }"
+                   "void bad(void) { int x = 0; struct MSlot v = {0};"
+                   " keep(&v, &x); x = 1; int y = *v.item; (void)y;"
+                   " v.item = 0; }",
+                   "err_mut_conflict");
+}
+
+TEST(Catalog, Loan023ClearedLoanBeforeWriteIsAccepted) {
+    expectSafe("struct MSlot { int *MUT_BORROW item; };"
+               "void keep(struct MSlot *MUT_BORROW v,"
+               " int *MUT_BORROW m LIFETIME_BOUND(v)) { v->item = m; }"
+               "void ok(void) { int x = 0; struct MSlot v = {0};"
+               " keep(&v, &x); int y = *v.item; (void)y;"
+               " v.item = 0; x = 1; }");
+}
+
+TEST(Catalog, Loan024TargetEndsBeforeSourceIsAccepted) {
+    expectSafe("struct Vec { int *BORROW items[8]; unsigned long n; };"
+               "void *OWNER malloc(unsigned long n);"
+               "void free(void *OWNER p);"
+               "void push(struct Vec *MUT_BORROW v,"
+               " int *BORROW item LIFETIME_BOUND(v)) {"
+               " v->items[v->n++] = item; }"
+               "void f(void) { int *OWNER x = malloc(sizeof *x);"
+               " { struct Vec w = {0}; push(&w, x); } free(x); }");
+}
+
+TEST(Catalog, Loan026ForwardedBoundsAreAccepted) {
+    expectSafe("struct Vec { int *BORROW items[8]; unsigned long n; };"
+               "void push(struct Vec *MUT_BORROW v,"
+               " int *BORROW item LIFETIME_BOUND(v)) {"
+               " v->items[v->n++] = item; }"
+               "void outer(struct Vec *MUT_BORROW v,"
+               " int *BORROW item LIFETIME_BOUND(v)) { push(v, item); }"
+               "void bare(struct Vec *MUT_BORROW v, int *BORROW item) {"
+               " push(v, item); }");
+}
+
+TEST(Catalog, Loan026ForwardedResultIsAccepted) {
+    GTEST_SKIP() << "output initialization through a borrow slot is not "
+                    "inferred";
+    expectSafe("void pick(int *BORROW *MUT_BORROW out,"
+               " int *BORROW src LIFETIME_BOUND(out)) { *out = src; }"
+               "int *BORROW via(int *BORROW a LIFETIME_BOUND(return)) {"
+               " int *BORROW r; pick(&r, a); return r; }");
+}
+
+TEST(Catalog, Loan027MultiLevelTargetIsRejected) {
+    expectRejected("void deep(int *BORROW *MUT_BORROW *MUT_BORROW out,"
+                   " int *BORROW a LIFETIME_BOUND(out));",
+                   "err_extract");
+}
+
+TEST(Catalog, Loan028LocalLoanLeftInCallerFieldIsRejected) {
+    expectRejected("struct Pair { int *BORROW a; int *BORROW b; };"
+                   "void set_a(struct Pair *MUT_BORROW p,"
+                   " int *BORROW x LIFETIME_BOUND(p)) { p->a = x; }"
+                   "void f(struct Pair *MUT_BORROW p) {"
+                   " { int y = 0; set_a(p, &y); } int v = *p->b; (void)v; }",
+                   "err_dangling_borrow");
+}
+
+TEST(Catalog, Loan029AliasedSourceAndTargetIsRejected) {
+    expectRejected("struct Vec { int items[8]; unsigned long n; };"
+                   "void push(struct Vec *MUT_BORROW v,"
+                   " int *BORROW item LIFETIME_BOUND(v)) {"
+                   " v->items[v->n++] = *item; }"
+                   "void f(struct Vec *MUT_BORROW v) {"
+                   " push(v, &v->items[0]); v->n = 0; }",
+                   "err_mut_conflict");
+}
+
+TEST(Catalog, Loan032ReturnAndParameterTargetsAreRejected) {
+    expectRejected("struct Vec { int *BORROW items[8]; unsigned long n; };"
+                   "int *BORROW stash(struct Vec *MUT_BORROW v,"
+                   " int *BORROW item LIFETIME_BOUND(v, return));"
+                   "void f(struct Vec *MUT_BORROW v) {"
+                   " int *BORROW r; { int x = 0; r = stash(v, &x); }"
+                   " int a = *r; (void)a; }",
+                   "err_uaf");
 }
