@@ -180,10 +180,11 @@
     X(moved_before, 2)                                                         \
     X(moved_after, 2)                                                          \
     X(ended_before, 2)                                                         \
-    X(freed_after, 2)                                                          \
-    X(freed_before, 2)                                                         \
-    X(freed_by, 3)                                                             \
-    X(freed_by_before, 3)                                                      \
+    X(released_after, 2)                                                       \
+    X(released_before, 2)                                                      \
+    X(released_load, 2)                                                        \
+    X(dangling_after, 2)                                                       \
+    X(dangling_before, 2)                                                      \
     X(ended_after, 2)                                                          \
     X(pointer_slot, 1)                                                         \
     X(slot_name, 2)                                                            \

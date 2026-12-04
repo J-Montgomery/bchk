@@ -917,12 +917,110 @@ TEST(Instances, CopiedPointerAcrossIterationsIsRejected) {
 }
 
 TEST(Instances, RepeatedAllocationIsAccepted) {
-    GTEST_SKIP() << "repeated allocation instances are not yet distinguished";
     expectSafe("void *OWNER alloc(unsigned long n);"
                "DESTROY void release(void *OWNER p);"
                "void f(int n) { void *OWNER p = 0;"
                " for (int i = 0; i < n; i++) { release(p); p = alloc(1); }"
                " release(p); }");
+}
+
+TEST(Instances, RepeatedAllocationInWhileIsAccepted) {
+    expectSafe("void *OWNER alloc(unsigned long n);"
+               "DESTROY void release(void *OWNER p);"
+               "int more(void);"
+               "void f(void) { void *OWNER p = alloc(1);"
+               " while (more()) { release(p); p = alloc(1); }"
+               " release(p); }");
+}
+
+TEST(Instances, RepeatedAllocationThroughCastIsAccepted) {
+    expectSafe("void *OWNER alloc(unsigned long n);"
+               "DESTROY void release(void *OWNER p);"
+               "void f(int n) { int *OWNER p = 0;"
+               " for (int i = 0; i < n; i++) { release((void *)p);"
+               " p = alloc(4); }"
+               " release(p); }");
+}
+
+TEST(Instances, AllocationPerIterationIsAccepted) {
+    expectSafe("void *OWNER alloc(unsigned long n);"
+               "DESTROY void release(void *OWNER p);"
+               "void f(int n) { for (int i = 0; i < n; i++) {"
+               " void *OWNER p = alloc(1); release(p); } }");
+}
+
+TEST(Instances, ReleaseInLoopWithoutReallocationIsRejected) {
+    expectRejected("void *OWNER alloc(unsigned long n);"
+                   "DESTROY void release(void *OWNER p);"
+                   "void f(int n) { void *OWNER p = alloc(1);"
+                   " for (int i = 0; i < n; i++) { release(p); } }",
+                   "err_double_free");
+}
+
+TEST(Instances, BorrowUsedAfterReleaseInIterationIsRejected) {
+    expectRejected("void *OWNER alloc(unsigned long n);"
+                   "DESTROY void release(void *OWNER p);"
+                   "void use(void *BORROW q);"
+                   "void f(int n) { for (int i = 0; i < n; i++) {"
+                   " void *OWNER p = alloc(1); void *BORROW r = p;"
+                   " release(p); use(r); } }",
+                   "err_uaf");
+}
+
+TEST(Instances, StaleBorrowAcrossReallocationIsRejected) {
+    expectRejected("void *OWNER alloc(unsigned long n);"
+                   "DESTROY void release(void *OWNER p);"
+                   "void use(void *BORROW q);"
+                   "void f(int n) { void *OWNER p = alloc(1);"
+                   " void *BORROW q = p;"
+                   " for (int i = 0; i < n; i++) { release(p);"
+                   " p = alloc(1); use(q); }"
+                   " release(p); }",
+                   "err_uaf");
+}
+
+TEST(Allocation, UseByNameAfterReleaseThroughBorrowIsRejected) {
+    GTEST_SKIP() << "a release through *pp does not reach the place p";
+    expectRejected("void *OWNER alloc(unsigned long n);"
+                   "DESTROY void release(void *OWNER p);"
+                   "void use(void *BORROW q);"
+                   "void f(void) { void *OWNER p = alloc(1);"
+                   " void *OWNER *MUT_BORROW pp = &p; release(*pp); use(p);"
+                   " *pp = alloc(1); release(p); }",
+                   "err_uaf");
+}
+
+TEST(Allocation, ReleaseAfterMoveIsHandoffNotDoubleFree) {
+    const Report report = expectRejected(
+        "void *OWNER alloc(unsigned long n);"
+        "DESTROY void release(void *OWNER p);"
+        "void f(void) { void *OWNER a = alloc(1);"
+        " { void *OWNER b = a; } release(a); }",
+        "err_double_handoff");
+    EXPECT_TRUE(relationPresent(report, "err_leak"));
+    EXPECT_FALSE(relationPresent(report, "err_double_free"));
+}
+
+TEST(Allocation, ParameterDoubleFreeIsRejected) {
+    expectRejected("DESTROY void release(void *OWNER p);"
+                   "void f(void *OWNER p) { release(p); release(p); }",
+                   "err_double_free");
+}
+
+TEST(Allocation, InitSlotDoubleFreeIsRejected) {
+    expectRejected("DESTROY void release(void *OWNER p);"
+                   "void make(void *OWNER *MUT_BORROW out) OUT(out) INIT(out);"
+                   "void f(void) { void *OWNER p; make(&p); release(p);"
+                   " release(p); }",
+                   "err_double_free");
+}
+
+TEST(Allocation, DoubleFreeThroughCastIsRejected) {
+    expectRejected("void *OWNER alloc(unsigned long n);"
+                   "DESTROY void release(void *OWNER p);"
+                   "void f(void) { int *OWNER p = alloc(4);"
+                   " release((void *)p); release((void *)p); }",
+                   "err_double_free");
 }
 
 TEST(Instances, RecursiveActivationIsAccepted) {

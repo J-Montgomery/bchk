@@ -2974,6 +2974,9 @@ Sym FactExtractorVisitor::orderChildExpr(const clang::Expr *child,
         return previous;
     }
     orderExpr(child);
+    if (cfg_stmts != nullptr && cfg_stmts->find(child) != cfg_stmts->end()) {
+        return previous;
+    }
     addEval(previous, points->start);
     return points->mid;
 }
@@ -3155,14 +3158,7 @@ void FactExtractorVisitor::orderStmt(const clang::Stmt *stmt) {
             if (points == nullptr) {
                 orderExpr(value);
             } else {
-                Sym anchor = points->start;
-                if (cfg_stmts != nullptr &&
-                    cfg_stmts->find(value) != cfg_stmts->end()) {
-                    if (const Points *value_points = lookupPoints(value)) {
-                        anchor = value_points->start;
-                    }
-                }
-                const Sym last = orderInitializerTree(value, anchor);
+                const Sym last = orderInitializerTree(value, points->start);
                 addEval(last, points->mid);
             }
         }
