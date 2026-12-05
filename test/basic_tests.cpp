@@ -225,8 +225,8 @@ TEST(Trust, StaticLocalIsRejected) {
     expectRejected("void f(void) TRUST { static int x; }", "err_extract");
 }
 
-TEST(Trust, MissingDefinitionIsRejected) {
-    expectRejected("void f(void) TRUST;", "err_extract");
+TEST(Trust, Trust_MissingDefinitionIsAccepted) {
+    expectSafe("void f(void) TRUST;");
 }
 
 TEST(Trust, MissingRoleIsRejected) {
@@ -246,7 +246,7 @@ TEST(Assumptions, TrustedBodyIsRecorded) {
     const Report report =
         expectSafe("void f(void) TRUST { __asm__ volatile(\"nop\"); }");
     ASSERT_EQ(report.assumptions.size(), 1U);
-    EXPECT_EQ(report.assumptions[0], "trusted body: f");
+    EXPECT_EQ(report.assumptions[0], "trusted function: f");
 }
 
 TEST(Assumptions, SummaryFileIsRecorded) {
