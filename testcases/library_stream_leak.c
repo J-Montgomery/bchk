@@ -1,4 +1,4 @@
-// RUN: %bchk --bchk-profile summary/linux.profile %s -- -std=c23 -I headers
+// RUN: %bchk --bchk-profile summary/posix.profile %s -- -std=c23 -I headers
 // CHECK: leak: file
 
 #include <stdio.h>
