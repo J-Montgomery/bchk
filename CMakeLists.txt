@@ -94,14 +94,29 @@ target_include_directories(bchk_core SYSTEM PUBLIC
                                      ${CLANG_INCLUDE_DIRS})
 target_compile_definitions(bchk_core PRIVATE ${LLVM_DEFINITIONS}
                            BCHK_INCLUDE_HEADER="${CMAKE_CURRENT_SOURCE_DIR}/headers/borrowck.h")
-target_compile_definitions(bchk_core PUBLIC
-                           BCHK_SYSTEM_SUMMARIES="${CMAKE_CURRENT_SOURCE_DIR}/summary/std.summaries")
+
+## Build the system summary declaration string main will use for the autoloaded files
+set(BCHK_SYSTEM_SUMMARIES
+    "${CMAKE_CURRENT_SOURCE_DIR}/summary/std.summaries"
+    "${CMAKE_CURRENT_SOURCE_DIR}/summary/cmath.summaries")
+list(LENGTH BCHK_SYSTEM_SUMMARIES BCHK_SYSTEM_SUMMARIES_COUNT)
+set(BCHK_SYSTEM_SUMMARIES_QUOTED "")
+foreach(summary IN LISTS BCHK_SYSTEM_SUMMARIES)
+    if(BCHK_SYSTEM_SUMMARIES_QUOTED)
+        string(APPEND BCHK_SYSTEM_SUMMARIES_QUOTED ",")
+    endif()
+    string(APPEND BCHK_SYSTEM_SUMMARIES_QUOTED "\"${summary}\"")
+endforeach()
+
 target_compile_options(bchk_core PRIVATE -Wall -Wextra)
 target_link_libraries(bchk_core PUBLIC bchk_headers ${LIBCLANG_CPP} ${LIBLLVM_SHARED})
 
 ## BCHK main
 add_executable(bchk src/main.cpp src/dump.cpp)
 target_compile_options(bchk PRIVATE -Wall -Wextra)
+target_compile_definitions(bchk PRIVATE
+                           BCHK_SYSTEM_SUMMARIES_COUNT=${BCHK_SYSTEM_SUMMARIES_COUNT}
+                           "BCHK_SYSTEM_SUMMARIES=${BCHK_SYSTEM_SUMMARIES_QUOTED}")
 target_compile_definitions(bchk PRIVATE
                            LLVM_VERSION="${LLVM_VERSION_MAJOR}.${LLVM_VERSION_MINOR}.${LLVM_VERSION_PATCH}"
 )
@@ -118,7 +133,7 @@ install(TARGETS bchk_core
     LIBRARY DESTINATION lib
     ARCHIVE DESTINATION lib
 )
-install(FILES summary/std.summaries summary/cmath.summaries summary/posix.profile
+install(FILES ${BCHK_SYSTEM_SUMMARIES} summary/posix.profile
     DESTINATION share/bchk/summary
 )
 

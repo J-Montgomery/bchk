@@ -12,15 +12,24 @@
 #include <llvm/Support/raw_ostream.h>
 
 #include <algorithm>
+#include <array>
 #include <filesystem>
 #include <iostream>
 #include <string>
+#include <string_view>
 #include <unordered_set>
 #include <vector>
 
 #include "dump.hpp"
 #include "interface.hpp"
 #include "rules.hpp"
+
+#ifdef BCHK_SYSTEM_SUMMARIES
+constexpr std::array<std::string_view, BCHK_SYSTEM_SUMMARIES_COUNT>
+    system_summaries{BCHK_SYSTEM_SUMMARIES};
+#else
+constexpr std::array<std::string_view, 0> system_summaries{};
+#endif
 
 using namespace bchk;
 
@@ -141,25 +150,45 @@ summaryCommandLine(const clang::tooling::CompilationDatabase &compilations,
     return args;
 }
 
-static std::string findSystemSummaries(const char *argv0) {
-#ifdef BCHK_SYSTEM_SUMMARIES
+template <std::size_t N>
+static void
+addSystemSummaries(std::vector<std::string> &out,
+                   const std::array<std::string_view, N> &configured,
+                   const std::filesystem::path &directory) {
     std::error_code ec;
-    if (std::filesystem::exists(BCHK_SYSTEM_SUMMARIES, ec)) {
-        return BCHK_SYSTEM_SUMMARIES;
-    }
-    const std::filesystem::path exe = std::filesystem::canonical(argv0, ec);
-    if (!ec) {
-        const std::filesystem::path installed =
-            exe.parent_path().parent_path() / "share" / "bchk" / "summary" /
-            "std.summaries";
-        if (std::filesystem::exists(installed, ec)) {
-            return installed.string();
+    for (std::string_view path : configured) {
+        const std::filesystem::path candidate =
+            directory / std::filesystem::path(path).filename();
+        if (std::filesystem::exists(candidate, ec)) {
+            out.emplace_back(candidate.string());
         }
     }
-#else
-    (void)argv0;
-#endif
-    return {};
+}
+
+static std::vector<std::string> findSystemSummaries(const char *argv0) {
+    std::vector<std::string> summaries;
+    std::error_code ec;
+    bool all_exist = !system_summaries.empty();
+    for (std::string_view path : system_summaries) {
+        if (!std::filesystem::exists(std::filesystem::path(path), ec)) {
+            all_exist = false;
+            break;
+        }
+    }
+    if (all_exist) {
+        summaries.reserve(system_summaries.size());
+        for (std::string_view path : system_summaries) {
+            summaries.emplace_back(path);
+        }
+    } else {
+        const std::filesystem::path exe = std::filesystem::canonical(argv0, ec);
+        if (!ec) {
+            addSystemSummaries(summaries, system_summaries,
+                               exe.parent_path().parent_path() / "share" /
+                                   "bchk" / "summary");
+        }
+    }
+    return summaries;
 }
 
 int main(int argc, const char **argv) {
@@ -198,9 +227,8 @@ int main(int argc, const char **argv) {
     for (auto it = profile_paths.rbegin(); it != profile_paths.rend(); ++it) {
         summary_layers.push_back({*it, "profile"});
     }
-    const std::string system_summaries = findSystemSummaries(argv[0]);
-    if (!system_summaries.empty()) {
-        summary_layers.push_back({system_summaries, "system"});
+    for (const std::string &system_summary : findSystemSummaries(argv[0])) {
+        summary_layers.push_back({system_summary, "system"});
     }
     if (!summary_layers.empty()) {
         std::string summary_dir = ".";
