@@ -1725,13 +1725,14 @@ void buildErrorRules(Database &db, Interner &interner) {
                 !db.external_definition(Fn), db.decl_name(Fn, Name));
     DL_RULE(db.query, (Fn, Point, Name),
             db.err_variadic_def(Point, Name) <=
-                db.fn_variadic(Fn), db.fn_defined(Fn),
+                db.fn_variadic(Fn), db.fn_defined(Fn), !db.fn_trust(Fn),
                 db.decl_point(Fn, Point), db.decl_name(Fn, Name));
     DL_RULE(db.query, (Call, Fn, Point, Index, Value, Type, Name),
             db.err_variadic_arg(Point, Name) <=
                 db.fn_call(Call, Fn, Point), db.call_vararg(Call, Index),
                 db.call_arg(Call, Index, Value), db.value_type(Value, Type),
-                db.contains_pointer(Type), db.decl_name(Fn, Name));
+                db.contains_pointer(Type), !db.fn_trust(Fn),
+                db.decl_name(Fn, Name));
     DL_RULE(db.query, (Type, Kind),
             db.contains_fnptr(Type) <= db.type_kind(Type, Kind),
             df::datalog::where<Kind>(is_function_kind));

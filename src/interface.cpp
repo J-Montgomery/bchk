@@ -427,7 +427,7 @@ Report collectReport(const Database &db, const Interner &interner,
 
     for (const auto &row : db.fn_trust.peek()) {
         report.assumptions.push_back(
-            std::format("trusted body: {}", interner.lookup(row[0])));
+            std::format("trusted function: {}", interner.lookup(row[0])));
     }
     std::unordered_set<std::string> summary_sources;
     for (const auto &row : db.fn_summary.peek()) {

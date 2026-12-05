@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <wchar.h>
 
 #include "borrowck.h"
 
@@ -68,4 +69,15 @@ int fgetc(FILE *MUT_BORROW stream);
 int fputc(int c, FILE *MUT_BORROW stream);
 int fputs(const char *BORROW s, FILE *MUT_BORROW stream);
 
+int printf(const char *BORROW format, ...) TRUST GLOBALS(writes(stdout[0]));
+int fprintf(FILE *MUT_BORROW stream, const char *BORROW format, ...) TRUST;
+int sprintf(FILE *MUT_BORROW dest, const char *BORROW format, ...) TRUST;
+int snprintf(FILE *MUT_BORROW dest, size_t size, const char *BORROW format, ...) TRUST;
+
+int scanf(const char *BORROW format, ...) TRUST GLOBALS(writes(stdin[0]));
+int fscanf(FILE *MUT_BORROW stream, const char *BORROW format, ...) TRUST;
+int sscanf(FILE *MUT_BORROW input, const char *BORROW format, ...) TRUST;
+
+double fabs(double arg);
+double floor(double arg);
 #endif

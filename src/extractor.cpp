@@ -4474,9 +4474,7 @@ void FactExtractorVisitor::collectAnnotations(const clang::Decl *decl,
                         fail(point, "TRUST on a non-function");
                     }
                 } else if (!function->doesThisDeclarationHaveABody()) {
-                    if (!system) {
-                        fail(point, "TRUST requires a function definition");
-                    }
+                    facts.fn_trust.push_back({entity});
                 } else {
                     TrustBodyScan scan;
                     scan.TraverseStmt(function->getBody());
