@@ -4578,6 +4578,8 @@ void FactExtractorVisitor::checkAttributes(const clang::Decl *decl, Sym entity,
     case clang::attr::Const:
     case clang::attr::Leaf:
     case clang::attr::ReturnsNonNull:
+    case clang::attr::Format:
+    case clang::attr::AsmLabel:
         return;
     default:
         break;
