@@ -87,6 +87,28 @@ std::vector<std::string> args = {std::string("-std=c2x"),
     return report;
 }
 
+[[maybe_unused]] Report
+analyzeWithSummaries(const std::string &source,
+                     const std::vector<std::string> &summaries,
+                     const std::string &tag) {
+    std::vector<std::string> paths;
+    for (size_t i = 0; i < summaries.size(); ++i) {
+        const std::filesystem::path path =
+            std::filesystem::temp_directory_path() /
+            ("bchk_summary_" + tag + "_" + std::to_string(i) + ".h");
+        {
+            std::ofstream out(path);
+            out << include_str << summaries[i];
+        }
+        paths.push_back(path.string());
+    }
+    const Report report = analyzeSrcString(include_str + source, args, paths);
+    for (const std::string &path : paths) {
+        std::filesystem::remove(path);
+    }
+    return report;
+}
+
 [[maybe_unused]] BatchReport analyzeBatch(std::vector<TestCase> testcases) {
     std::string src = include_str;
     BatchReport out;

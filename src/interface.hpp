@@ -17,6 +17,17 @@ Report analyzeFacts(Database &db, ExtractedFactSet &fact_set,
                     const std::unordered_set<std::string> &disabled = {});
 
 ExtractedFactSet generateFacts(clang::tooling::ClangTool &tool);
+
+struct SummaryLayer {
+    std::string path;
+    std::string layer = "summary";
+};
+
+// Layers are ordered from highest to lowest precedence.
+void loadSummaryLayers(ExtractedFactSet &result, const std::string &directory,
+                       const std::vector<SummaryLayer> &layers,
+                       const std::vector<std::string> &args);
+// Later paths take precedence over earlier paths.
 void generateSummaryFacts(ExtractedFactSet &result,
                           const std::string &directory,
                           const std::vector<std::string> &paths,

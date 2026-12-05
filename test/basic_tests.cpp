@@ -208,6 +208,40 @@ TEST(SummaryInput, SummaryCannotDropAnEffect) {
     EXPECT_TRUE(relationPresent(report, "err_mut_conflict"));
 }
 
+TEST(SummaryPrecedence, LaterSummaryWinsRole) {
+    const Report report = analyzeWithSummaries(
+        "void ext(int *MUT_BORROW p);"
+        "void f(void) { int x = 0; ext(&x); }",
+        {"void ext(int *BORROW p);", "void ext(int *MUT_BORROW p);"},
+        "precedence-role");
+    EXPECT_TRUE(report.verified);
+    EXPECT_TRUE(report.errors.empty());
+}
+
+TEST(SummaryPrecedence, LaterSummaryReplacesEffect) {
+    const Report report = analyzeWithSummaries(
+        "int g;"
+        "void ext(int *BORROW p);"
+        "void f(void) { int *BORROW r = &g; ext(&g); int v = *r; (void)v; }",
+        {"extern int g; GLOBALS(writes(g)) void ext(int *BORROW p);",
+         "extern int g; void ext(int *BORROW p);"},
+        "precedence-drop");
+    EXPECT_TRUE(report.verified);
+    EXPECT_TRUE(report.errors.empty());
+}
+
+TEST(SummaryPrecedence, EarlierSummaryDoesNotReplaceEffect) {
+    const Report report = analyzeWithSummaries(
+        "int g;"
+        "void ext(int *BORROW p);"
+        "void f(void) { int *BORROW r = &g; ext(&g); int v = *r; (void)v; }",
+        {"extern int g; void ext(int *BORROW p);",
+         "extern int g; GLOBALS(writes(g)) void ext(int *BORROW p);"},
+        "precedence-keep");
+    EXPECT_FALSE(report.verified);
+    EXPECT_TRUE(relationPresent(report, "err_mut_conflict"));
+}
+
 TEST(Trust, InlineAssemblyIsAcceptedWithTrust) {
     expectSafe("void f(void) TRUST { __asm__ volatile(\"nop\"); }");
 }

@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <format>
@@ -519,33 +520,118 @@ ExtractedFactSet generateFacts(clang::tooling::ClangTool &tool) {
     return result;
 }
 
-void generateSummaryFacts(ExtractedFactSet &result,
-                          const std::string &directory,
-                          const std::vector<std::string> &paths,
-                          const std::vector<std::string> &args,
-                          const std::string &layer) {
-    if (paths.empty()) {
-        return;
+namespace {
+
+static std::unordered_set<Sym> summaryEntries(const Facts &facts) {
+    std::unordered_set<Sym> entries;
+    for (const auto &row : facts.fn_summary) {
+        entries.insert(row[0]);
     }
+    return entries;
+}
+
+static std::unordered_set<Sym>
+overriddenSymbols(const Facts &facts, const std::unordered_set<Sym> &claimed) {
+    std::unordered_set<Sym> drop;
+
+    size_t max_drops = claimed.size() + facts.fn_param.size() + facts.fn_return_entity.size();
+    drop.reserve(max_drops);
+
+    for (const auto &row : facts.fn_summary) {
+        if (claimed.find(row[0]) != claimed.end()) {
+            drop.insert(row[0]);
+        }
+    }
+    for (const auto &row : facts.fn_param) {
+        if (drop.find(row[0]) != drop.end()) {
+            drop.insert(row[2]);
+        }
+    }
+    for (const auto &row : facts.fn_return_entity) {
+        if (drop.find(row[0]) != drop.end()) {
+            drop.insert(row[1]);
+        }
+    }
+    return drop;
+}
+
+template <std::size_t N>
+static void dropRows(std::vector<std::array<Sym, N>> &rows,
+                     const std::unordered_set<Sym> &drop) {
+    std::erase_if(rows, [&](const std::array<Sym, N> &row) {
+        return std::any_of(row.begin(), row.end(), [&](Sym sym) {
+            return drop.find(sym) != drop.end();
+        });
+    });
+}
+
+static void dropFacts(Facts &facts, const std::unordered_set<Sym> &drop) {
+#define BCHK_DROP_FACTS(name, arity) dropRows(facts.name, drop);
+    BCHK_RELATIONS(BCHK_DROP_FACTS)
+#undef BCHK_DROP_FACTS
+}
+
+static void appendFacts(Facts &destination, Facts &source) {
+#define BCHK_APPEND_FACTS(name, arity)                                         \
+    destination.name.insert(destination.name.end(), source.name.begin(),       \
+                            source.name.end());
+    BCHK_RELATIONS(BCHK_APPEND_FACTS)
+#undef BCHK_APPEND_FACTS
+}
+
+static Facts extractSummaryFacts(Interner &interner, PointSourceMap &point_loc,
+                                 const std::string &directory,
+                                 const std::string &path,
+                                 const std::vector<std::string> &args,
+                                 const std::string &layer) {
+    Facts facts{};
     clang::tooling::FixedCompilationDatabase compilations(directory, args);
-    clang::tooling::ClangTool tool(compilations, paths);
+    clang::tooling::ClangTool tool(compilations, {path});
     tool.appendArgumentsAdjuster(clang::tooling::getInsertArgumentAdjuster(
         {"-fsyntax-only", "-DBCHK_ANNOTATIONS=1", "-x", "c",
          "-Werror=unknown-attributes", "-Werror=ignored-attributes"},
         clang::tooling::ArgumentInsertPosition::BEGIN));
 
-    FactExtractorFactory factory(result.interner, result.facts,
-                                 result.point_loc, true, layer);
+    FactExtractorFactory factory(interner, facts, point_loc, true, layer);
     const int status = tool.run(&factory);
     if (status != 0) {
-        const Sym point = result.interner.freshen("point:summary-failure");
-        result.facts.point.push_back({point});
-        result.facts.point_phase.push_back(
-            {point, result.interner.intern("mid")});
-        result.facts.extract_failure.push_back(
-            {point,
-             result.interner.intern("summary front end reported errors")});
+        const Sym point = interner.freshen("point:summary-failure");
+        facts.point.push_back({point});
+        facts.point_phase.push_back({point, interner.intern("mid")});
+        facts.extract_failure.push_back(
+            {point, interner.intern("summary front end reported errors")});
     }
+    return facts;
+}
+
+} // namespace
+
+void loadSummaryLayers(ExtractedFactSet &result, const std::string &directory,
+                       const std::vector<SummaryLayer> &layers,
+                       const std::vector<std::string> &args) {
+    std::unordered_set<Sym> claimed;
+    for (const auto &layer : layers) {
+        Facts facts =
+            extractSummaryFacts(result.interner, result.point_loc, directory,
+                                layer.path, args, layer.layer);
+        const auto entries = summaryEntries(facts);
+        dropFacts(facts, overriddenSymbols(facts, claimed));
+        appendFacts(result.facts, facts);
+        claimed.insert(entries.begin(), entries.end());
+    }
+}
+
+void generateSummaryFacts(ExtractedFactSet &result,
+                          const std::string &directory,
+                          const std::vector<std::string> &paths,
+                          const std::vector<std::string> &args,
+                          const std::string &layer) {
+    std::vector<SummaryLayer> layers;
+    layers.reserve(paths.size());
+    for (auto it = paths.rbegin(); it != paths.rend(); ++it) {
+        layers.push_back({*it, layer});
+    }
+    loadSummaryLayers(result, directory, layers, args);
 }
 
 } // namespace bchk

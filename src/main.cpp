@@ -171,7 +171,14 @@ int main(int argc, const char **argv) {
                                            summary_files.end());
     std::vector<std::string> profile_paths(profile_files.begin(),
                                            profile_files.end());
-    if (!summary_paths.empty() || !profile_paths.empty()) {
+    std::vector<bchk::SummaryLayer> summary_layers;
+    for (auto it = summary_paths.rbegin(); it != summary_paths.rend(); ++it) {
+        summary_layers.push_back({*it, "summary"});
+    }
+    for (auto it = profile_paths.rbegin(); it != profile_paths.rend(); ++it) {
+        summary_layers.push_back({*it, "profile"});
+    }
+    if (!summary_layers.empty()) {
         std::string summary_dir = ".";
         std::vector<std::string> summary_args;
         if (!sources.empty()) {
@@ -179,14 +186,8 @@ int main(int argc, const char **argv) {
                 summaryCommandLine(options_parser.getCompilations(),
                                    sources.front(), summary_dir);
         }
-        if (!profile_paths.empty()) {
-            bchk::generateSummaryFacts(facts, summary_dir, profile_paths,
-                                       summary_args, "profile");
-        }
-        if (!summary_paths.empty()) {
-            bchk::generateSummaryFacts(facts, summary_dir, summary_paths,
-                                       summary_args);
-        }
+        bchk::loadSummaryLayers(facts, summary_dir, summary_layers,
+                                summary_args);
     }
 
     bchk::Database db;
