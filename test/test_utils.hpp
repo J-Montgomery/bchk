@@ -35,7 +35,7 @@ bool relationPresent(const Report &report, const std::string &relation) {
 }
 
 const std::string include_str = "#include <borrowck.h>\n";
-std::vector<std::string> args = {std::string("-std=c2x"),
+std::vector<std::string> args = {std::string("-std=c23"),
                                  std::string("-I") + BCHK_TEST_INCLUDE_DIR};
 
 [[maybe_unused]] Report expectSafe(const std::string &source) {

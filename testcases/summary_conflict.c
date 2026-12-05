@@ -1,5 +1,5 @@
-// RUN: %bchk --bchk-summaries testcases/summary_conflict.h %s -- -std=c2x -I headers
-// CHECK: summary conflicts with a checked definition
+// RUN: %bchk --bchk-summaries testcases/summary_conflict.h %s -- -std=c23 -I headers
+// CHECK: summary conflicts with checked definition: ext
 
 #include "borrowck.h"
 

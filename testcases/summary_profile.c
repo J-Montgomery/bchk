@@ -1,4 +1,4 @@
-// RUN: %bchk --bchk-profile testcases/summary_profile.h %s -- -std=c2x -I headers
+// RUN: %bchk --bchk-profile testcases/summary_profile.h %s -- -std=c23 -I headers
 // CHECK: mut conflict
 
 #include "borrowck.h"

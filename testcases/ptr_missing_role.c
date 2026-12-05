@@ -1,4 +1,4 @@
-// RUN: %bchk %s -- -std=c2x -I headers
+// RUN: %bchk %s -- -std=c23 -I headers
 // CHECK: pointer 'p' has no borrow role
 // CHECK: verification failed
 

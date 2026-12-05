@@ -11,9 +11,8 @@
 #include <llvm/Support/CommandLine.h>
 #include <llvm/Support/raw_ostream.h>
 
-// #include <filesystem>
-// #include <format>
 #include <algorithm>
+#include <filesystem>
 #include <iostream>
 #include <string>
 #include <unordered_set>
@@ -142,6 +141,27 @@ summaryCommandLine(const clang::tooling::CompilationDatabase &compilations,
     return args;
 }
 
+static std::string findSystemSummaries(const char *argv0) {
+#ifdef BCHK_SYSTEM_SUMMARIES
+    std::error_code ec;
+    if (std::filesystem::exists(BCHK_SYSTEM_SUMMARIES, ec)) {
+        return BCHK_SYSTEM_SUMMARIES;
+    }
+    const std::filesystem::path exe = std::filesystem::canonical(argv0, ec);
+    if (!ec) {
+        const std::filesystem::path installed =
+            exe.parent_path().parent_path() / "share" / "bchk" / "summary" /
+            "std.summaries";
+        if (std::filesystem::exists(installed, ec)) {
+            return installed.string();
+        }
+    }
+#else
+    (void)argv0;
+#endif
+    return {};
+}
+
 int main(int argc, const char **argv) {
     llvm::cl::HideUnrelatedOptions(bchk_category);
     llvm::cl::SetVersionPrinter([](llvm::raw_ostream &os) {
@@ -177,6 +197,10 @@ int main(int argc, const char **argv) {
     }
     for (auto it = profile_paths.rbegin(); it != profile_paths.rend(); ++it) {
         summary_layers.push_back({*it, "profile"});
+    }
+    const std::string system_summaries = findSystemSummaries(argv[0]);
+    if (!system_summaries.empty()) {
+        summary_layers.push_back({system_summaries, "system"});
     }
     if (!summary_layers.empty()) {
         std::string summary_dir = ".";

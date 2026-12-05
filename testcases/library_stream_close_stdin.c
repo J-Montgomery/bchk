@@ -1,4 +1,4 @@
-// RUN: %bchk --bchk-profile summary/libc.h %s -- -std=c2x -I headers
+// RUN: %bchk --bchk-profile summary/linux.profile %s -- -std=c23 -I headers
 // CHECK: invalid pointer role conversion
 
 #include <stdio.h>

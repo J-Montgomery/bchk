@@ -118,7 +118,7 @@ install(TARGETS bchk_core
     LIBRARY DESTINATION lib
     ARCHIVE DESTINATION lib
 )
-install(FILES summary/std.summaries
+install(FILES summary/std.summaries summary/linux.profile
     DESTINATION share/bchk/summary
 )
 
