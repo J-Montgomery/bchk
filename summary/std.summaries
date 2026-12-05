@@ -1,14 +1,32 @@
 #ifndef BCHK_SUMMARY_STD_SUMMARIES_H
 #define BCHK_SUMMARY_STD_SUMMARIES_H
 
+#include <fenv.h>
+#include <inttypes.h>
+#include <locale.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+#include <uchar.h>
 #include <wchar.h>
+#include <wctype.h>
 
 #include "borrowck.h"
 
+#undef getc
+#undef getchar
+#undef getwc
+#undef getwchar
+#undef putc
+#undef putwc
+#undef putwchar
+#undef tolower
+#undef toupper
+
+// Allocation and process control.
 void *OWNER malloc(size_t size);
 void *OWNER calloc(size_t count, size_t size) INIT(return(null));
 void *OWNER aligned_alloc(size_t alignment, size_t size);
@@ -20,6 +38,7 @@ EXITS void abort(void);
 EXITS void _Exit(int status);
 EXITS void quick_exit(int status);
 
+// Sorting and searching.
 typedef int (*bchk_compar)(const void *BORROW lhs, const void *BORROW rhs);
 void qsort(void *MUT_BORROW base, size_t nmemb, size_t size, bchk_compar cmp)
     INVOKE(cmp) INVALIDATE(base);
@@ -27,12 +46,21 @@ void *BORROW bsearch(const void *BORROW key,
                      const void *BORROW base LIFETIME_BOUND(return),
                      size_t nmemb, size_t size, bchk_compar cmp) INVOKE(cmp);
 
+// Byte and string operations.
 void *BORROW memcpy(void *MUT_BORROW dest LIFETIME_BOUND(return),
                     const void *BORROW src, size_t n) BYTE_COPY(dest, src, n);
 void *BORROW memmove(void *MUT_BORROW dest LIFETIME_BOUND(return),
                      const void *BORROW src, size_t n) BYTE_COPY(dest, src, n);
 void *BORROW memset(void *MUT_BORROW dest LIFETIME_BOUND(return), int value,
                     size_t n) BYTE_FILL(dest, value, n);
+void *BORROW memset_explicit(void *MUT_BORROW dest LIFETIME_BOUND(return),
+                             int value, size_t n) BYTE_FILL(dest, value, n);
+void *BORROW memccpy(void *MUT_BORROW dest LIFETIME_BOUND(return),
+                     const void *BORROW src, int c, size_t n);
+void *BORROW memchr(const void *BORROW s LIFETIME_BOUND(return), int c,
+                    size_t n);
+int memcmp(const void *BORROW lhs, const void *BORROW rhs, size_t n);
+size_t memalignment(const void *BORROW p);
 
 char *OWNER strdup(const char *BORROW s);
 char *OWNER strndup(const char *BORROW s, size_t n);
@@ -43,6 +71,8 @@ char *BORROW strncpy(char *MUT_BORROW dest LIFETIME_BOUND(return),
                      const char *BORROW src, size_t n);
 char *BORROW strcat(char *MUT_BORROW dest LIFETIME_BOUND(return),
                     const char *BORROW src);
+char *BORROW strncat(char *MUT_BORROW dest LIFETIME_BOUND(return),
+                     const char *BORROW src, size_t n);
 char *BORROW strchr(const char *BORROW s LIFETIME_BOUND(return), int c);
 char *BORROW strrchr(const char *BORROW s LIFETIME_BOUND(return), int c);
 char *BORROW strstr(const char *BORROW haystack LIFETIME_BOUND(return),
@@ -50,13 +80,42 @@ char *BORROW strstr(const char *BORROW haystack LIFETIME_BOUND(return),
 char *BORROW strpbrk(const char *BORROW s LIFETIME_BOUND(return),
                      const char *BORROW accept);
 size_t strlen(const char *BORROW s);
+size_t strspn(const char *BORROW s, const char *BORROW accept);
+size_t strcspn(const char *BORROW s, const char *BORROW reject);
 int strcmp(const char *BORROW lhs, const char *BORROW rhs);
 int strncmp(const char *BORROW lhs, const char *BORROW rhs, size_t n);
-double strtod(const char *BORROW nptr, char *MUT_BORROW *MUT_BORROW endptr);
+int strcoll(const char *BORROW lhs, const char *BORROW rhs);
+size_t strxfrm(char *MUT_BORROW dest, const char *BORROW src, size_t n);
 
-char *BORROW getenv(const char *BORROW name) GLOBALS(returns(@env));
-char *BORROW strerror(int errnum) GLOBALS(returns(@strerror));
+double atof(const char *BORROW nptr);
+int atoi(const char *BORROW nptr);
+long atol(const char *BORROW nptr);
+long long atoll(const char *BORROW nptr);
+double strtod(const char *BORROW nptr LIFETIME_BOUND(endptr),
+              char *BORROW *MUT_BORROW endptr);
+float strtof(const char *BORROW nptr LIFETIME_BOUND(endptr),
+             char *BORROW *MUT_BORROW endptr);
+long double strtold(const char *BORROW nptr LIFETIME_BOUND(endptr),
+                    char *BORROW *MUT_BORROW endptr);
+long strtol(const char *BORROW nptr LIFETIME_BOUND(endptr),
+            char *BORROW *MUT_BORROW endptr, int base);
+long long strtoll(const char *BORROW nptr LIFETIME_BOUND(endptr),
+                  char *BORROW *MUT_BORROW endptr, int base);
+unsigned long strtoul(const char *BORROW nptr LIFETIME_BOUND(endptr),
+                      char *BORROW *MUT_BORROW endptr, int base);
+unsigned long long strtoull(const char *BORROW nptr LIFETIME_BOUND(endptr),
+                            char *BORROW *MUT_BORROW endptr, int base);
+intmax_t strtoimax(const char *BORROW nptr LIFETIME_BOUND(endptr),
+                   char *BORROW *MUT_BORROW endptr, int base);
+uintmax_t strtoumax(const char *BORROW nptr LIFETIME_BOUND(endptr),
+                    char *BORROW *MUT_BORROW endptr, int base);
 
+char *BORROW getenv(const char *BORROW name)
+    GLOBALS(reads(@environ), returns(@env));
+char *BORROW strerror(int errnum)
+    GLOBALS(writes(@strerror), returns(@strerror));
+
+// stdio streams.
 extern FILE *MUT_BORROW stdin;
 extern FILE *MUT_BORROW stdout;
 extern FILE *MUT_BORROW stderr;
@@ -65,14 +124,32 @@ FILE *OWNER fopen(const char *BORROW pathname, const char *BORROW mode);
 FILE *OWNER tmpfile(void);
 DESTROY int fclose(FILE *OWNER stream);
 int feof(FILE *BORROW stream);
+int ferror(FILE *BORROW stream);
 int fflush(FILE *MUT_BORROW stream);
+void clearerr(FILE *MUT_BORROW stream);
 int fgetc(FILE *MUT_BORROW stream);
 int fputc(int c, FILE *MUT_BORROW stream);
 int fputs(const char *BORROW s, FILE *MUT_BORROW stream);
 int putchar(int c);
-int ferror(FILE *BORROW stream);
+int getc(FILE *MUT_BORROW stream);
+int putc(int c, FILE *MUT_BORROW stream);
+int ungetc(int c, FILE *MUT_BORROW stream);
+char *BORROW fgets(char *MUT_BORROW s LIFETIME_BOUND(return), int n,
+                   FILE *MUT_BORROW stream);
+int fgetpos(FILE *MUT_BORROW stream, fpos_t *MUT_BORROW pos);
+int fsetpos(FILE *MUT_BORROW stream, const fpos_t *BORROW pos);
+int fseek(FILE *MUT_BORROW stream, long offset, int whence);
+long ftell(FILE *MUT_BORROW stream);
+void rewind(FILE *MUT_BORROW stream);
+void perror(const char *BORROW s);
+int remove(const char *BORROW pathname);
+int rename(const char *BORROW oldname, const char *BORROW newname);
+int system(const char *BORROW command);
+
 size_t fread(void *MUT_BORROW ptr, size_t size, size_t nmemb,
              FILE *MUT_BORROW stream) BYTE_FILL(ptr, 0, size);
+size_t fwrite(const void *BORROW ptr, size_t size, size_t nmemb,
+              FILE *MUT_BORROW stream);
 
 int printf(const char *BORROW format, ...) TRUST GLOBALS(writes(stdout[0]));
 int fprintf(FILE *MUT_BORROW stream, const char *BORROW format, ...) TRUST;
@@ -84,16 +161,205 @@ int scanf(const char *BORROW format, ...) TRUST GLOBALS(writes(stdin[0]));
 int fscanf(FILE *MUT_BORROW stream, const char *BORROW format, ...) TRUST;
 int sscanf(const char *BORROW input, const char *BORROW format, ...) TRUST;
 
-double fabs(double arg);
-double floor(double arg);
-double atan2(double y, double x);
-long double atan2l(long double y, long double x);
-double cos(double x);
-double exp(double x);
-double log(double x);
-double log10(double x);
-double pow(double x, double y);
-double sin(double x);
-double sqrt(double x);
-double tan(double x);
+int strfromd(char *MUT_BORROW s, size_t n, const char *BORROW format,
+             double fp);
+int strfromf(char *MUT_BORROW s, size_t n, const char *BORROW format,
+             float fp);
+int strfroml(char *MUT_BORROW s, size_t n, const char *BORROW format,
+             long double fp);
+
+// Wide streams and formatted I/O.
+int fwide(FILE *MUT_BORROW stream, int mode);
+wint_t fgetwc(FILE *MUT_BORROW stream);
+wint_t getwc(FILE *MUT_BORROW stream);
+wint_t fputwc(wchar_t wc, FILE *MUT_BORROW stream);
+wint_t putwc(wchar_t wc, FILE *MUT_BORROW stream);
+wint_t ungetwc(wint_t wc, FILE *MUT_BORROW stream);
+wchar_t *BORROW fgetws(wchar_t *MUT_BORROW s LIFETIME_BOUND(return), int n,
+                       FILE *MUT_BORROW stream);
+int fputws(const wchar_t *BORROW s, FILE *MUT_BORROW stream);
+
+int fwprintf(FILE *MUT_BORROW stream, const wchar_t *BORROW format, ...) TRUST;
+int wprintf(const wchar_t *BORROW format, ...) TRUST
+    GLOBALS(writes(stdout[0]));
+int swprintf(wchar_t *MUT_BORROW dest, size_t size,
+             const wchar_t *BORROW format, ...) TRUST;
+int fwscanf(FILE *MUT_BORROW stream, const wchar_t *BORROW format, ...) TRUST;
+int wscanf(const wchar_t *BORROW format, ...) TRUST
+    GLOBALS(writes(stdin[0]));
+int swscanf(const wchar_t *BORROW input, const wchar_t *BORROW format, ...)
+    TRUST;
+
+// Multibyte and wide-character conversion.
+int mblen(const char *BORROW s, size_t n);
+int mbtowc(wchar_t *MUT_BORROW pwc, const char *BORROW s, size_t n);
+int wctomb(char *MUT_BORROW s, wchar_t wc);
+size_t mbstowcs(wchar_t *MUT_BORROW dest, const char *BORROW src, size_t n);
+size_t wcstombs(char *MUT_BORROW dest, const wchar_t *BORROW src, size_t n);
+
+size_t mbrlen(const char *BORROW s, size_t n, mbstate_t *MUT_BORROW ps);
+size_t mbrtowc(wchar_t *MUT_BORROW pwc, const char *BORROW s, size_t n,
+               mbstate_t *MUT_BORROW ps);
+size_t wcrtomb(char *MUT_BORROW s, wchar_t wc, mbstate_t *MUT_BORROW ps);
+size_t mbsrtowcs(wchar_t *MUT_BORROW dest,
+                 const char *BORROW *MUT_BORROW src, size_t len,
+                 mbstate_t *MUT_BORROW ps);
+size_t wcsrtombs(char *MUT_BORROW dest,
+                 const wchar_t *BORROW *MUT_BORROW src, size_t len,
+                 mbstate_t *MUT_BORROW ps);
+int mbsinit(const mbstate_t *BORROW ps);
+
+size_t mbrtoc16(char16_t *MUT_BORROW pc16, const char *BORROW s, size_t n,
+                mbstate_t *MUT_BORROW ps);
+size_t c16rtomb(char *MUT_BORROW s, char16_t c16, mbstate_t *MUT_BORROW ps);
+size_t mbrtoc32(char32_t *MUT_BORROW pc32, const char *BORROW s, size_t n,
+                mbstate_t *MUT_BORROW ps);
+size_t c32rtomb(char *MUT_BORROW s, char32_t c32, mbstate_t *MUT_BORROW ps);
+
+#if __STDC_VERSION__ >= 202311L
+size_t mbrtoc8(char8_t *MUT_BORROW pc8, const char *BORROW s, size_t n,
+               mbstate_t *MUT_BORROW ps);
+size_t c8rtomb(char *MUT_BORROW s, char8_t c8, mbstate_t *MUT_BORROW ps);
+#endif
+
+// Wide string and memory operations.
+wchar_t *BORROW wcscpy(wchar_t *MUT_BORROW dest LIFETIME_BOUND(return),
+                       const wchar_t *BORROW src);
+wchar_t *BORROW wcsncpy(wchar_t *MUT_BORROW dest LIFETIME_BOUND(return),
+                        const wchar_t *BORROW src, size_t n);
+wchar_t *BORROW wcscat(wchar_t *MUT_BORROW dest LIFETIME_BOUND(return),
+                       const wchar_t *BORROW src);
+wchar_t *BORROW wcsncat(wchar_t *MUT_BORROW dest LIFETIME_BOUND(return),
+                        const wchar_t *BORROW src, size_t n);
+wchar_t *BORROW wcschr(const wchar_t *BORROW s LIFETIME_BOUND(return),
+                       wchar_t c);
+wchar_t *BORROW wcsrchr(const wchar_t *BORROW s LIFETIME_BOUND(return),
+                        wchar_t c);
+wchar_t *BORROW wcsstr(const wchar_t *BORROW haystack LIFETIME_BOUND(return),
+                       const wchar_t *BORROW needle);
+wchar_t *BORROW wcspbrk(const wchar_t *BORROW s LIFETIME_BOUND(return),
+                        const wchar_t *BORROW accept);
+size_t wcslen(const wchar_t *BORROW s);
+size_t wcsspn(const wchar_t *BORROW s, const wchar_t *BORROW accept);
+size_t wcscspn(const wchar_t *BORROW s, const wchar_t *BORROW reject);
+int wcscmp(const wchar_t *BORROW lhs, const wchar_t *BORROW rhs);
+int wcsncmp(const wchar_t *BORROW lhs, const wchar_t *BORROW rhs, size_t n);
+int wcscoll(const wchar_t *BORROW lhs, const wchar_t *BORROW rhs);
+size_t wcsxfrm(wchar_t *MUT_BORROW dest, const wchar_t *BORROW src, size_t n);
+
+wchar_t *BORROW wmemchr(const wchar_t *BORROW s LIFETIME_BOUND(return),
+                        wchar_t c, size_t n);
+int wmemcmp(const wchar_t *BORROW lhs, const wchar_t *BORROW rhs, size_t n);
+wchar_t *BORROW wmemcpy(wchar_t *MUT_BORROW dest LIFETIME_BOUND(return),
+                        const wchar_t *BORROW src, size_t n);
+wchar_t *BORROW wmemmove(wchar_t *MUT_BORROW dest LIFETIME_BOUND(return),
+                         const wchar_t *BORROW src, size_t n);
+wchar_t *BORROW wmemset(wchar_t *MUT_BORROW dest LIFETIME_BOUND(return),
+                        wchar_t c, size_t n);
+
+wint_t towctrans(wint_t wc, wctrans_t BORROW desc);
+wctrans_t BORROW wctrans(const char *BORROW property);
+wctype_t wctype(const char *BORROW property);
+
+// Time and locale.
+time_t time(time_t *MUT_BORROW timer);
+time_t mktime(struct tm *MUT_BORROW timeptr);
+time_t timegm(struct tm *MUT_BORROW timeptr);
+struct tm *BORROW localtime(const time_t *BORROW timer)
+    GLOBALS(writes(@tm), returns(@tm));
+struct tm *BORROW gmtime(const time_t *BORROW timer)
+    GLOBALS(writes(@tm), returns(@tm));
+struct tm *BORROW localtime_r(const time_t *BORROW timer,
+                              struct tm *MUT_BORROW result
+                                  LIFETIME_BOUND(return));
+struct tm *BORROW gmtime_r(const time_t *BORROW timer,
+                           struct tm *MUT_BORROW result
+                               LIFETIME_BOUND(return));
+char *BORROW asctime(const struct tm *BORROW timeptr)
+    GLOBALS(writes(@time_str), returns(@time_str));
+char *BORROW ctime(const time_t *BORROW timer)
+    GLOBALS(writes(@tm), writes(@time_str), returns(@time_str));
+size_t strftime(char *MUT_BORROW s, size_t maxsize,
+                const char *BORROW format, const struct tm *BORROW timeptr);
+size_t wcsftime(wchar_t *MUT_BORROW s, size_t maxsize,
+                const wchar_t *BORROW format,
+                const struct tm *BORROW timeptr);
+#if __STDC_VERSION__ >= 201112L
+int timespec_get(struct timespec *MUT_BORROW ts, int base);
+#endif
+#if __STDC_VERSION__ >= 202311L
+int timespec_getres(struct timespec *MUT_BORROW ts, int base);
+#endif
+
+char *BORROW setlocale(int category, const char *BORROW locale)
+    GLOBALS(writes(@locale), returns(@locale));
+struct lconv *BORROW localeconv(void)
+    GLOBALS(writes(@locale), returns(@locale));
+
+// Floating-point environment.
+int feclearexcept(int excepts) GLOBALS(writes(@fenv));
+int fegetexceptflag(fexcept_t *MUT_BORROW flagp, int excepts)
+    GLOBALS(reads(@fenv));
+int feraiseexcept(int excepts) GLOBALS(writes(@fenv));
+int fesetexceptflag(const fexcept_t *BORROW flagp, int excepts)
+    GLOBALS(writes(@fenv));
+int fetestexcept(int excepts) GLOBALS(reads(@fenv));
+int fesetexcept(int excepts) GLOBALS(writes(@fenv));
+int fegetround(void) GLOBALS(reads(@fenv));
+int fesetround(int round) GLOBALS(writes(@fenv));
+int fegetenv(fenv_t *MUT_BORROW envp) GLOBALS(reads(@fenv));
+int feholdexcept(fenv_t *MUT_BORROW envp) GLOBALS(writes(@fenv));
+int fesetenv(const fenv_t *BORROW envp) GLOBALS(writes(@fenv));
+int feupdateenv(const fenv_t *BORROW envp) GLOBALS(writes(@fenv));
+#if __STDC_VERSION__ >= 202311L
+int fegetmode(femode_t *MUT_BORROW modep) GLOBALS(reads(@fenv));
+int fesetmode(const femode_t *BORROW modep) GLOBALS(writes(@fenv));
+#endif
+int fetestexceptflag(const fexcept_t *BORROW flagp, int excepts)
+    GLOBALS(reads(@fenv));
+
+int abs(int);
+long labs(long);
+div_t div(int, int);
+ldiv_t ldiv(long, long);
+#if __STDC_VERSION__ >= 199901L
+long long llabs(long long);
+lldiv_t lldiv(long long, long long);
+#endif
+int rand(void);
+void srand(unsigned int);
+intmax_t imaxabs(intmax_t);
+imaxdiv_t imaxdiv(intmax_t, intmax_t);
+clock_t clock(void);
+double difftime(time_t, time_t);
+int getchar(void);
+wint_t getwchar(void);
+wint_t putwchar(wchar_t);
+wint_t btowc(int);
+int wctob(wint_t);
+int iswalnum(wint_t);
+int iswalpha(wint_t);
+int iswblank(wint_t);
+int iswcntrl(wint_t);
+int iswdigit(wint_t);
+int iswgraph(wint_t);
+int iswlower(wint_t);
+int iswprint(wint_t);
+int iswpunct(wint_t);
+int iswspace(wint_t);
+int iswupper(wint_t);
+int iswxdigit(wint_t);
+wint_t towlower(wint_t);
+wint_t towupper(wint_t);
+int tolower(int);
+int toupper(int);
+
+#if defined(__GLIBC__)
+const unsigned short int *BORROW *BORROW __ctype_b_loc(void)
+    GLOBALS(returns(@ctype_b));
+const int *BORROW *BORROW __ctype_tolower_loc(void)
+    GLOBALS(returns(@ctype_tolower));
+const int *BORROW *BORROW __ctype_toupper_loc(void)
+    GLOBALS(returns(@ctype_toupper));
+#endif
 #endif
