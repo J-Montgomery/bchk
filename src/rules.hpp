@@ -51,22 +51,15 @@ struct SrcLoc {
 using PointSourceMap = std::unordered_map<Sym, SrcLoc>;
 struct Database {
     df::datalog::Datalog query;
-#define DB_PREDICATE(name, arity) df::datalog::Predicate<Sym, arity> name;
+#define DB_PREDICATE(name, arity)                                              \
+    df::datalog::Predicate<Sym, arity> name{query};
     BCHK_RELATIONS(DB_PREDICATE)
     BCHK_DERIVED_RELATIONS(DB_PREDICATE)
 #define ERR_DB_PREDICATE(name, arity) DB_PREDICATE(name, arity)
     BCHK_ERR_RELATIONS(ERR_DB_PREDICATE)
 #undef DB_PREDICATE
 #undef ERR_DB_PREDICATE
-    Database() {
-#define DB_REGISTER(name, arity) query.register_predicate(&name);
-        BCHK_RELATIONS(DB_REGISTER)
-        BCHK_DERIVED_RELATIONS(DB_REGISTER)
-#define DB_ERR_REGISTER(name, arity) DB_REGISTER(name, arity)
-        BCHK_ERR_RELATIONS(DB_ERR_REGISTER)
-#undef DB_REGISTER
-#undef DB_ERR_REGISTER
-    }
+    Database() = default;
 };
 
 constexpr size_t max_arity = 4;
