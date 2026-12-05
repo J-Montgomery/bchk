@@ -504,7 +504,7 @@ ExtractedFactSet generateFacts(clang::tooling::ClangTool &tool) {
     tool.appendArgumentsAdjuster(clang::tooling::getInsertArgumentAdjuster(
         {"-fsyntax-only", "-DBCHK_ANNOTATIONS=1",
          "-Werror=unknown-attributes", "-Werror=ignored-attributes"},
-        clang::tooling::ArgumentInsertPosition::BEGIN));
+        clang::tooling::ArgumentInsertPosition::END));
 
     FactExtractorFactory factory(result.interner, result.facts,
                                  result.point_loc);
@@ -590,7 +590,7 @@ static Facts extractSummaryFacts(Interner &interner, PointSourceMap &point_loc,
     tool.appendArgumentsAdjuster(clang::tooling::getInsertArgumentAdjuster(
         {"-fsyntax-only", "-DBCHK_ANNOTATIONS=1", "-x", "c",
          "-Werror=unknown-attributes", "-Werror=ignored-attributes"},
-        clang::tooling::ArgumentInsertPosition::BEGIN));
+        clang::tooling::ArgumentInsertPosition::END));
 
     FactExtractorFactory factory(interner, facts, point_loc, true, layer);
     const int status = tool.run(&factory);
