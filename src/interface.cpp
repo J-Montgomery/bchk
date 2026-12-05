@@ -164,19 +164,19 @@ static std::string format_err_contract_mismatch(const std::array<Sym, 2> &args,
 static std::string format_err_contract_slot(const std::array<Sym, 2> &args,
                                             const Interner &in) {
     return std::format(
-        "owner slot clause requires a mutable borrow of an owner pointer: {}",
+        "owner slot clause requires mutable borrow of owner pointer: {}",
         in.lookup(args[1]));
 }
 
 static std::string format_err_contract_init(const std::array<Sym, 2> &args,
                                             const Interner &in) {
-    return std::format("init clause requires an out or may-init clause: {}",
+    return std::format("init requires out or may-init: {}",
                        in.lookup(args[1]));
 }
 
 static std::string format_err_contract_retain(const std::array<Sym, 2> &args,
                                               const Interner &in) {
-    return std::format("retain clause requires a borrow parameter: {}",
+    return std::format("retain requires borrow parameter: {}",
                        in.lookup(args[1]));
 }
 
@@ -188,37 +188,37 @@ static std::string format_err_contract_conflict(const std::array<Sym, 2> &args,
 
 static std::string format_err_summary_conflict(const std::array<Sym, 2> &args,
                                                const Interner &in) {
-    return std::format("summary conflicts with a checked definition: {}",
+    return std::format("summary conflicts with checked definition: {}",
                        in.lookup(args[1]));
 }
 
 static std::string format_err_summary_unbound(const std::array<Sym, 2> &args,
                                               const Interner &in) {
-    return std::format("summary entry binds no checked declaration: {}",
+    return std::format("summary entry not bound to checked declaration: {}",
                        in.lookup(args[1]));
 }
 
 static std::string format_err_out_occupied(const std::array<Sym, 2> &args,
                                            const Interner &in) {
-    return std::format("output slot is not empty: {}", in.lookup(args[1]));
+    return std::format("output slot not empty: {}", in.lookup(args[1]));
 }
 
 static std::string format_err_out_slot(const std::array<Sym, 2> &args,
                                        const Interner &in) {
-    return std::format("output slot cannot be identified for {}",
+    return std::format("output slot unidentified for {}",
                        in.lookup(args[1]));
 }
 
 static std::string format_err_init_missing(const std::array<Sym, 2> &args,
                                            const Interner &in) {
     return std::format(
-        "output slot is not initialized on every normal return: {}",
+        "output slot is not initialized on all returns: {}",
         in.lookup(args[1]));
 }
 
 static std::string format_err_retain_short(const std::array<Sym, 2> &args,
                                            const Interner &in) {
-    return std::format("retained borrow ends before the caller returns: {}",
+    return std::format("retained borrow ends before caller returns: {}",
                        in.lookup(args[1]));
 }
 
@@ -231,7 +231,7 @@ static std::string format_err_global_poststate(const std::array<Sym, 2> &args,
 static std::string format_err_effect_uncovered(const std::array<Sym, 2> &args,
                                                const Interner &in) {
     return std::format(
-        "inferred effect is not covered by the declaration: {}",
+        "inferred effect is not covered by declaration: {}",
         in.lookup(args[1]));
 }
 
@@ -251,7 +251,7 @@ static std::string format_err_effect_conflict(const std::array<Sym, 2> &args,
 static std::string format_err_bound_uncovered(const std::array<Sym, 2> &args,
                                               const Interner &in) {
     return std::format(
-        "inferred lifetime bound is not covered by the declaration: {}",
+        "inferred lifetime bound is not covered by declaration: {}",
         in.lookup(args[1]));
 }
 
@@ -263,7 +263,7 @@ static std::string format_err_byte_copy(const std::array<Sym, 2> &args,
 static std::string format_err_call_type(const std::array<Sym, 2> &args,
                                         const Interner &in) {
     return std::format(
-        "argument type does not match the old-style parameter: {}",
+        "argument type does not match parameter: {}",
         in.lookup(args[1]));
 }
 
@@ -350,13 +350,13 @@ static std::string format_err_lost_root(const std::array<Sym, 2> &args,
 static std::string format_err_partial_arg(const std::array<Sym, 2> &args,
                                           const Interner &in) {
     return std::format(
-        "argument exposes partial pointer-bearing state: {}",
+        "argument exposes partial pointer state: {}",
         in.lookup(args[1]));
 }
 
 static std::string format_err_partial_ret(const std::array<Sym, 2> &args,
                                           const Interner &in) {
-    return std::format("return exposes partial pointer-bearing state: {}",
+    return std::format("return exposes partial pointer state: {}",
                        in.lookup(args[1]));
 }
 
