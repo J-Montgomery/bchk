@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/time.h>
 #include <wchar.h>
 
 #include "borrowck.h"
@@ -14,8 +15,6 @@ void *OWNER calloc(size_t count, size_t size) INIT(return(null));
 void *OWNER aligned_alloc(size_t alignment, size_t size);
 DESTROY void *OWNER realloc(void *OWNER p, size_t size) INVALIDATE(p);
 DESTROY void free(void *OWNER p);
-DESTROY void free_sized(void *OWNER p, size_t size);
-DESTROY void free_aligned_sized(void *OWNER p, size_t alignment, size_t size);
 
 EXITS void exit(int status);
 EXITS void abort(void);
@@ -52,6 +51,11 @@ char *BORROW strstr(const char *BORROW haystack LIFETIME_BOUND(return),
                     const char *BORROW needle);
 char *BORROW strpbrk(const char *BORROW s LIFETIME_BOUND(return),
                      const char *BORROW accept);
+size_t strlen(const char *BORROW s);
+int strcmp(const char *BORROW lhs, const char *BORROW rhs);
+int strncmp(const char *BORROW lhs, const char *BORROW rhs, size_t n);
+double strtod(const char *BORROW nptr,
+              char *MUT_BORROW *MUT_BORROW endptr);
 
 char *BORROW getenv(const char *BORROW name) GLOBALS(returns(@env));
 char *BORROW strerror(int errnum) GLOBALS(returns(@strerror));
@@ -68,16 +72,32 @@ int fflush(FILE *MUT_BORROW stream);
 int fgetc(FILE *MUT_BORROW stream);
 int fputc(int c, FILE *MUT_BORROW stream);
 int fputs(const char *BORROW s, FILE *MUT_BORROW stream);
+int putchar(int c);
+int ferror(FILE *BORROW stream);
+size_t fread(void *MUT_BORROW ptr, size_t size, size_t nmemb,
+             FILE *MUT_BORROW stream) BYTE_FILL(ptr, 0, size);
+
+int gettimeofday(struct timeval *MUT_BORROW tp, void *BORROW tzp);
 
 int printf(const char *BORROW format, ...) TRUST GLOBALS(writes(stdout[0]));
 int fprintf(FILE *MUT_BORROW stream, const char *BORROW format, ...) TRUST;
-int sprintf(FILE *MUT_BORROW dest, const char *BORROW format, ...) TRUST;
-int snprintf(FILE *MUT_BORROW dest, size_t size, const char *BORROW format, ...) TRUST;
+int sprintf(char *MUT_BORROW dest, const char *BORROW format, ...) TRUST;
+int snprintf(char *MUT_BORROW dest, size_t size, const char *BORROW format, ...) TRUST;
 
 int scanf(const char *BORROW format, ...) TRUST GLOBALS(writes(stdin[0]));
 int fscanf(FILE *MUT_BORROW stream, const char *BORROW format, ...) TRUST;
-int sscanf(FILE *MUT_BORROW input, const char *BORROW format, ...) TRUST;
+int sscanf(const char *BORROW input, const char *BORROW format, ...) TRUST;
 
 double fabs(double arg);
 double floor(double arg);
+double atan2(double y, double x);
+long double atan2l(long double y, long double x);
+double cos(double x);
+double exp(double x);
+double log(double x);
+double log10(double x);
+double pow(double x, double y);
+double sin(double x);
+double sqrt(double x);
+double tan(double x);
 #endif
