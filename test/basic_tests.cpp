@@ -1762,6 +1762,35 @@ TEST(Realloc, PointerBearingStorageIsRejected) {
 }
 
 namespace {
+const std::string reopen_summary =
+    "#include <stdio.h>\n"
+    "FILE *OWNER fopen(const char *BORROW pathname, const char *BORROW mode);\n"
+    "DESTROY FILE *OWNER freopen(const char *BORROW pathname,\n"
+    "                            const char *BORROW mode,\n"
+    "                            FILE *OWNER stream) INVALIDATE(stream);\n"
+    "DESTROY int fclose(FILE *OWNER stream);\n";
+} // namespace
+
+TEST(Reopen, OwnerHandleIsReplaced) {
+    const Report report = analyzeWithSummary(
+        "#include <stdio.h>\n"
+        "void f(void) { FILE *OWNER file = fopen(\"a\", \"r\");"
+        " file = freopen(\"b\", \"w\", file); fclose(file); }",
+        reopen_summary, "reopenok");
+    EXPECT_TRUE(report.verified);
+}
+
+TEST(Reopen, FailedReopenConsumesOldOwner) {
+    const Report report = analyzeWithSummary(
+        "#include <stdio.h>\n"
+        "void f(void) { FILE *OWNER file = fopen(\"a\", \"r\");"
+        " file = freopen(\"b\", \"w\", file); if (!file) return;"
+        " fclose(file); }",
+        reopen_summary, "reopenfail");
+    EXPECT_TRUE(report.verified);
+}
+
+namespace {
 const std::string libc_alloc_summary =
     "#include <stddef.h>\n"
     "void *OWNER malloc(size_t n);\n"

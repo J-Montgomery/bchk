@@ -1652,14 +1652,18 @@ void buildErrorRules(Database &db, Interner &interner) {
                 db.type_pointee(ValueType, Pointee),
                 db.type_kind(Pointee, Kind),
                 Kind == void_kind);
-    DL_RULE(db.query, (Pointee, Fn, Index, Param, ParamType),
+    DL_RULE(db.query, (Pointee, Fn, Index, Param, ParamType, Level, Role),
             db.type_has_destroy(Pointee) <= db.fn_destroy(Fn),
                 db.fn_param(Fn, Index, Param), db.place_type(Param, ParamType),
-                db.type_pointee(ParamType, Pointee));
-    DL_RULE(db.query, (Type, Fn, Index, Param, ParamType),
+                db.type_pointee(ParamType, Pointee),
+                db.role_resolved(Param, Level, Role), Level == level0,
+                Role == owner_role);
+    DL_RULE(db.query, (Type, Fn, Index, Param, ParamType, Level, Role),
             db.destroy_for(Type, Fn) <= db.fn_destroy(Fn),
                 db.fn_param(Fn, Index, Param), db.place_type(Param, ParamType),
-                db.type_pointee(ParamType, Type));
+                db.type_pointee(ParamType, Type),
+                db.role_resolved(Param, Level, Role), Level == level0,
+                Role == owner_role);
     DL_RULE(db.query, (Fn, Type, Kind),
             db.default_destroy(Fn) <= db.destroy_for(Type, Fn),
                 db.type_kind(Type, Kind),
@@ -1691,21 +1695,26 @@ void buildErrorRules(Database &db, Interner &interner) {
                 Complete == complete_false,
                 !db.type_has_destroy(Pointee), db.decl_name(Fn, Name));
     DL_RULE(db.query, (Call, Fn, Start, Mid, Index, Value, Type, Pointee,
-                      Name),
+                      Param, Level, Role, Name),
             db.err_wrong_destroy(Mid, Name) <=
                 db.fn_call(Call, Fn, Start), db.value_point(Call, Mid),
                 db.release_fn(Fn), db.call_arg(Call, Index, Value),
-                db.value_source_type(Value, Type),
+                db.fn_param(Fn, Index, Param),
+                db.role_resolved(Param, Level, Role), Level == level0,
+                Role == owner_role, db.value_source_type(Value, Type),
                 db.type_pointee(Type, Pointee),
                 db.type_has_destroy(Pointee),
                 !db.destroy_for(Pointee, Fn),
                 !db.destroy_at(Mid, Pointee),
                 db.decl_name(Fn, Name));
-    DL_RULE(db.query, (Call, Fn, Start, Mid, Index, Value, Type, Pointee, Name),
+    DL_RULE(db.query, (Call, Fn, Start, Mid, Index, Value, Type, Pointee,
+                      Param, Level, Role, Name),
             db.err_wrong_destroy(Mid, Name) <=
                 db.fn_call(Call, Fn, Start), db.value_point(Call, Mid),
                 db.release_fn(Fn), db.call_arg(Call, Index, Value),
-                db.value_source_type(Value, Type),
+                db.fn_param(Fn, Index, Param),
+                db.role_resolved(Param, Level, Role), Level == level0,
+                Role == owner_role, db.value_source_type(Value, Type),
                 db.type_pointee(Type, Pointee),
                 !db.type_has_destroy(Pointee),
                 !db.default_destroy(Fn), db.decl_name(Fn, Name));
@@ -2133,7 +2142,8 @@ void buildErrorRules(Database &db, Interner &interner) {
                 db.type_kind(Type, TypeKind),
                 TypeKind == pointer_kind,
                 db.type_pointee(Type, Pointee),
-                db.contains_pointer(Pointee), db.decl_name(Fn, Name));
+                db.contains_pointer(Pointee),
+                !db.destroy_for(Pointee, Fn), db.decl_name(Fn, Name));
     DL_RULE(db.query, (Call, Fn, Start, Mid, Index, Value, Type, TypeKind,
                       Pointee, PointeeKind, Name),
             db.err_invalidate_type(Mid, Name) <=
@@ -2145,7 +2155,7 @@ void buildErrorRules(Database &db, Interner &interner) {
                 db.type_pointee(Type, Pointee),
                 db.type_kind(Pointee, PointeeKind),
                 PointeeKind == void_kind,
-                db.decl_name(Fn, Name));
+                !db.destroy_for(Pointee, Fn), db.decl_name(Fn, Name));
     DL_RULE(db.query, (Point, Slot, Origin),
             db.shared_loan(Point, Slot, Origin) <=
                 db.slot_alias(Point, Slot, Origin), db.borrow_place(Slot));

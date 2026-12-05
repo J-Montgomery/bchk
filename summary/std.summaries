@@ -121,6 +121,9 @@ extern FILE *MUT_BORROW stdout;
 extern FILE *MUT_BORROW stderr;
 
 FILE *OWNER fopen(const char *BORROW pathname, const char *BORROW mode);
+DESTROY FILE *OWNER freopen(const char *BORROW pathname,
+                            const char *BORROW mode, FILE *OWNER stream)
+    INVALIDATE(stream);
 FILE *OWNER tmpfile(void);
 DESTROY int fclose(FILE *OWNER stream);
 int feof(FILE *BORROW stream);
