@@ -230,7 +230,7 @@ void buildErrorRules(Database &db, Interner &interner) {
                 db.fn_call(Call, Fn, Start), db.value_point(Call, Mid),
             db.fn_retain(Fn, Index), db.call_arg(Call, Index, Arg),
             db.value_origin_of(Arg, Origin), db.lifetime_end(Origin, End),
-            db.point_fn(Mid, Cur), db.after(Mid, End),
+            db.point_fn(Mid, Cur), db.after_call(Mid, End),
             !db.fn_exit(Cur, End), !db.body_end_ok(Cur, End),
             db.slot_name(Origin, Name));
     DL_RULE(db.query, (End, Temp, Value, Call, Fn, Start, Name),
@@ -298,11 +298,12 @@ void buildErrorRules(Database &db, Interner &interner) {
             !db.exit_edge(From, To), !db.declarator_init_order(From, To));
     DL_RULE(db.query, (From, To),
             db.flow_edge(From, To) <= db.eval_edge(From, To));
-    DL_RULE(db.query, (From, To),
-            db.after(From, To) <= db.flow_edge(From, To));
-    DL_RULE(db.query, (From, To, Next),
-            db.after(From, To) <= db.flow_edge(From, Next),
-            db.after(Next, To));
+    DL_RULE(db.query, (Seed, To, Call, Fn, Start),
+            db.after_call(Seed, To) <= db.value_point(Call, Seed),
+            db.fn_call(Call, Fn, Start), db.flow_edge(Seed, To));
+    DL_RULE(db.query, (Seed, To, From),
+            db.after_call(Seed, To) <= db.after_call(Seed, From),
+            db.flow_edge(From, To));
     DL_RULE(db.query, (Fn, Entry, Begin, Scope, End),
             db.fn_body_end(Fn, End) <= db.fn_entry(Fn, Entry),
             db.flow_edge(Entry, Begin), db.scope_begin(Begin, Scope),
@@ -2343,7 +2344,7 @@ void buildErrorRules(Database &db, Interner &interner) {
                       Level, Role),
             db.demand_mutable(Use, TargetPlace, Origin) <=
                 db.fn_call(Call, Fn, Start), db.value_point(Call, Mid),
-                db.after(Mid, Use),
+                db.after_call(Mid, Use),
                 db.event_load(Use, ReadPlace, Value),
                 db.place_within(ReadPlace, TargetPlace),
                 !db.pointer_slot(TargetPlace),
@@ -2361,7 +2362,7 @@ void buildErrorRules(Database &db, Interner &interner) {
                       SourceParam, Level, Role, Name),
             db.err_mut_conflict(Point, Name) <=
                 db.fn_call(Call, Fn, Start), db.value_point(Call, Mid),
-                db.after(Mid, Point),
+                db.after_call(Mid, Point),
                 db.event_store(Point, StorePlace, Value),
                 db.demand_mutable(Point, TargetPlace, Origin),
                 db.place_overlap(StorePlace, Origin),

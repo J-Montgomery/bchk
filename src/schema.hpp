@@ -143,7 +143,7 @@
     X(banned_type, 1)                                                          \
     X(needs_contract, 1)                                                       \
     X(flow_edge, 2)                                                            \
-    X(after, 2)                                                                \
+    X(after_call, 2)                                                           \
     X(fn_body_end, 2)                                                          \
     X(body_end_ok, 2)                                                          \
     X(known_place, 1)                                                          \
