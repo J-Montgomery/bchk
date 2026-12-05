@@ -44,6 +44,9 @@ llvm::cl::list<std::string> disable_classes(
 llvm::cl::opt<std::string>
     dump_dir("bchk-dump", llvm::cl::cat(bchk_category),
              llvm::cl::desc("dump generated facts to a TSV file under DIR"));
+llvm::cl::opt<bool> count_facts(
+    "count-facts", llvm::cl::cat(bchk_category),
+    llvm::cl::desc("print the number of facts in each relation"));
 llvm::cl::opt<bool> quiet("bchk-quiet", llvm::cl::cat(bchk_category),
                           llvm::cl::desc("disable summary"));
 
@@ -190,6 +193,10 @@ int main(int argc, const char **argv) {
     std::unordered_set<std::string> disabled(disable_classes.begin(),
                                              disable_classes.end());
     const bchk::Report report = bchk::analyzeFacts(db, facts, disabled);
+
+    if (count_facts) {
+        bchk_cli::countRelations(db);
+    }
 
     // TODO: initialize db
     // TODO: Extract and sort the errors/diags

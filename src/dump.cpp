@@ -64,4 +64,27 @@ void dumpRelations(const bchk::Database &db, const Interner &interner,
 #undef DUMP_RELATIONS
 }
 
+void countRelations(const bchk::Database &db) {
+    size_t total = 0;
+    size_t nonempty = 0;
+
+    auto count = [&](std::string_view name, auto &&rows) {
+        const size_t size = rows.size();
+        total += size;
+        if (size != 0) {
+            ++nonempty;
+            llvm::outs() << name << '\t' << size << '\n';
+        }
+    };
+
+#define COUNT_RELATIONS(name, arity) count(#name, db.name.peek());
+    BCHK_RELATIONS(COUNT_RELATIONS)
+    BCHK_DERIVED_RELATIONS(COUNT_RELATIONS)
+    BCHK_ERR_RELATIONS(COUNT_RELATIONS)
+#undef COUNT_RELATIONS
+
+    llvm::outs() << "total\t" << total << '\n';
+    llvm::outs() << "nonempty\t" << nonempty << '\n';
+}
+
 } // namespace bchk_cli
