@@ -910,11 +910,29 @@ TEST(Allocation, NegatedOwnerReleaseLeaks) {
                    "err_leak");
 }
 
-TEST(Destroy, DuplicateDestroyIsRejected) {
+TEST(Destroy, MultipleDestroysAreAccepted) {
+    expectSafe("struct S { int v; };"
+               "DESTROY void first(struct S *OWNER s);"
+               "DESTROY void second(struct S *OWNER s);"
+               "void f(struct S *OWNER s, int c) {"
+               " if (c) first(s); else second(s); }");
+}
+
+TEST(Destroy, DoubleDestroyAcrossRegisteredDestroysIsRejected) {
     expectRejected("struct S { int v; };"
                    "DESTROY void first(struct S *OWNER s);"
-                   "DESTROY void second(struct S *OWNER s);",
-                   "err_destroy_conflict");
+                   "DESTROY void second(struct S *OWNER s);"
+                   "void f(struct S *OWNER s) { first(s); second(s); }",
+                   "err_double_free");
+}
+
+TEST(Destroy, WrongDestroyAmongSeveralIsRejected) {
+    expectRejected("struct S { int v; };"
+                   "DESTROY void first(struct S *OWNER s);"
+                   "DESTROY void second(struct S *OWNER s);"
+                   "DESTROY void release(void *OWNER p);"
+                   "void f(struct S *OWNER s) { release(s); }",
+                   "err_wrong_destroy");
 }
 
 TEST(Destroy, TwoGenericReleasesDoNotConflict) {

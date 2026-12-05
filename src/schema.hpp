@@ -374,7 +374,6 @@
     X(err_callback_arg, 2)                                                     \
     X(err_callback_effect, 2)                                                  \
     X(err_invalidate_type, 2)                                                  \
-    X(err_destroy_conflict, 2)                                                 \
     X(err_wrong_destroy, 2)                                                    \
     X(err_nested_owner, 2)                                                     \
     X(err_owner_cycle, 2)                                                      \

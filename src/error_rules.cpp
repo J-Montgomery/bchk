@@ -1690,25 +1690,17 @@ void buildErrorRules(Database &db, Interner &interner) {
                 db.type_complete(Pointee, Complete),
                 Complete == complete_false,
                 !db.type_has_destroy(Pointee), db.decl_name(Fn, Name));
-    DL_RULE(db.query, (Point, Name, Type, First, Second, Kind),
-            db.err_destroy_conflict(Point, Name) <=
-                db.destroy_for(Type, First), db.destroy_for(Type, Second),
-                First != Second,
-                db.decl_point(Second, Point), db.decl_name(Second, Name),
-                db.type_kind(Type, Kind),
-                Kind != void_kind);
     DL_RULE(db.query, (Call, Fn, Start, Mid, Index, Value, Type, Pointee,
-                      Destroy, Kind, Name),
+                      Name),
             db.err_wrong_destroy(Mid, Name) <=
                 db.fn_call(Call, Fn, Start), db.value_point(Call, Mid),
                 db.release_fn(Fn), db.call_arg(Call, Index, Value),
                 db.value_source_type(Value, Type),
                 db.type_pointee(Type, Pointee),
-                db.destroy_for(Pointee, Destroy),
-                Fn != Destroy,
-                db.type_kind(Pointee, Kind),
-                Kind != void_kind,
-                !db.destroy_at(Mid, Pointee), db.decl_name(Fn, Name));
+                db.type_has_destroy(Pointee),
+                !db.destroy_for(Pointee, Fn),
+                !db.destroy_at(Mid, Pointee),
+                db.decl_name(Fn, Name));
     DL_RULE(db.query, (Call, Fn, Start, Mid, Index, Value, Type, Pointee, Name),
             db.err_wrong_destroy(Mid, Name) <=
                 db.fn_call(Call, Fn, Start), db.value_point(Call, Mid),

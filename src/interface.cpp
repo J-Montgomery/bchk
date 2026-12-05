@@ -320,12 +320,6 @@ static std::string format_err_invalidate_type(const std::array<Sym, 2> &args,
         in.lookup(args[1]));
 }
 
-static std::string format_err_destroy_conflict(const std::array<Sym, 2> &args,
-                                               const Interner &in) {
-    return std::format("type has more than one destroy function: {}",
-                       in.lookup(args[1]));
-}
-
 static std::string format_err_wrong_destroy(const std::array<Sym, 2> &args,
                                             const Interner &in) {
     return std::format("wrong destroy function for the pointee type: {}",
