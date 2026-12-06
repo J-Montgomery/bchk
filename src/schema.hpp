@@ -195,6 +195,8 @@
     X(caller_moved_before, 2)                                                  \
     X(caller_moved_after, 2)                                                   \
     X(caller_move_source, 2)                                                   \
+    X(pointer_equal_before, 3)                                                 \
+    X(pointer_equal_after, 3)                                                  \
     X(unmoved_before, 2)                                                       \
     X(unmoved_after, 2)                                                        \
     X(init_store, 2)                                                           \
