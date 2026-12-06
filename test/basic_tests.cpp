@@ -2327,6 +2327,18 @@ TEST(Catalog, Loan010ArithmeticOnBorrowIsRejected) {
                    "err_mut_conflict");
 }
 
+TEST(Catalog, MutBorrowDecayConsumesSource) {
+    expectRejected("void f(int *MUT_BORROW m) {"
+                   " int *BORROW p = m; *m = 1; (void)p; }",
+                   "err_use_after_move");
+    expectRejected("void g(int *MUT_BORROW m) {"
+                   " int *BORROW p; p = m; int v = *m;"
+                   " (void)v; (void)p; }",
+                   "err_use_after_move");
+    expectSafe("void h(int *MUT_BORROW m) {"
+               " int *BORROW p = m; int v = *p; (void)v; }");
+}
+
 TEST(Catalog, Loan011PointerArgumentsShareWholeObject) {
     expectRejected("void g(int *MUT_BORROW p, int *MUT_BORROW q);"
                    "int arr[2];"
