@@ -21,7 +21,10 @@ const std::string doc_include_str = default_include_str +
                                     "#include <signal.h>\n"
                                     "#include <assert.h>\n"
                                     "#include <errno.h>\n"
-                                    "#include <stdarg.h>\n";
+                                    "#include <stdarg.h>\n"
+                                    "#include <stdbool.h>\n"
+                                    "#include <stdint.h>\n"
+                                    "#include <threads.h>\n";
 
 } // namespace
 
@@ -1151,4 +1154,812 @@ TEST(DocEdgeCases, BC_LIB_032_ConditionalSummaryTransitions) {
                " char *BORROW end = 0; strtol(text, &end, 10);"
                " snprintf(0, 0, \"%s\", end); }",
                doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_DECL_002_Pointerobjectwithoutarole) {
+    expectRejected(R"src(int *g;
+void f(void) { int *p = 0; }
+)src", "err_ptr_missing_role", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_DECL_006_Arraysofpointers) {
+    expectRejected(R"src(void f(void) { int x; int *a[1]; a[0] = &x; }
+void g(int *OWNER a[]);
+)src", "err_ptr_missing_role", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_DECL_008_Tworolesononeentity) {
+    expectRejected(R"src(int *OWNER BORROW p;
+)src", "err_role_conflict", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_DECL_009_Redeclarationswithdifferentroles) {
+    expectRejected(R"src(void take(int *BORROW p);
+void take(int *OWNER p) { free(p); }
+extern int *BORROW g;
+int *OWNER g;
+)src", "err_contract_mismatch", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_DECL_010_Functiondeclaredthroughatypedef) {
+    expectSafe(R"src(void consume(int *OWNER p) { free(p); }
+typedef void consume_fn(int *OWNER p);
+consume_fn consume;
+void g(int *OWNER q) { consume(q); }
+)src", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_DECL_015_Volatilepointers) {
+    expectSafe(R"src(int *OWNER volatile g;
+)src", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_DECL_016_Qualifiersandspecifierswithnotemporaleffect) {
+    expectSafe(R"src(void f(int *restrict BORROW p, const int *BORROW q);
+register int r;
+enum E { A, B };
+struct B { unsigned x : 3; };
+_BitInt(12) w;
+)src", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_DECL_017_constexprobjects) {
+    expectRejected(R"src(const int *BORROW f(void) { constexpr int c = 1; return &c; }
+)src", "err_dangling_borrow", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_DECL_018_Tagscopeandtypeidentity) {
+    expectSafe(R"src(struct S { int x; };
+void f(void) {
+    struct S { int *OWNER p; };
+    struct S s;
+}
+)src", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_DECL_019_Anonymousmembers) {
+    expectSafe(R"src(struct W {
+    struct { int *OWNER a; };
+    struct { int *OWNER b; };
+} w;
+)src", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_DECL_021_Flexiblearraymembers) {
+    expectRejected(R"src(struct s { size_t n; int *OWNER d[]; };
+void f(struct s *MUT_BORROW a, struct s *MUT_BORROW b) { *a = *b; }
+)src", "err_extract", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_DECL_022_Variablelengtharrays) {
+    expectRejected(R"src(void f(int n) {
+    int *BORROW p;
+    { int a[n]; p = a; }
+    int v = *p;
+}
+)src", "err_dangling_borrow", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_DECL_023_Sideeffectsinvariablymodifiedtypes) {
+    expectRejected(R"src(void f(int *OWNER p, int a[(free(p), 1)]) { free(p); }
+void g(int *OWNER p) { (void)(char (*)[take(p)])0; free(p); }
+void h(int *OWNER p) { int (*vp)[(free(p), 1)]; free(p); }
+)src", "err_extract", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_DECL_025_unsequencedandreproducible) {
+    expectRejected(R"src(int *OWNER make(void) [[unsequenced]];
+void f(void) { int *OWNER a = make(); int *OWNER b = make(); free(a); free(b); }
+)src", "err_contract_mismatch", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_DECL_027_Blockscopeexternobject) {
+    expectRejected(R"src(int *BORROW g;
+void f(void) {
+    extern int *BORROW g;
+    int x = 0;
+    g = &x;
+}
+)src", "err_static_borrow_esc", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_DECL_028_Blockscopefunctiondeclaration) {
+    expectSafe(R"src(void f(int *OWNER q) {
+    void consume(int *OWNER p);
+    consume(q);
+}
+)src", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_DECL_029_Implicitfunctiondeclaration) {
+    const std::vector<std::string> flags = {std::string("-std=c89"), std::string("-I") + BCHK_TEST_INCLUDE_DIR};
+    const std::string source = R"src(void f(int *OWNER p) { undeclared(p); }
+int undeclared(int *OWNER q) { free(q); return 0; }
+)src";
+    expectSafe(analyzeSrcString(default_include_str + source, flags), source);
+}
+
+TEST(DocEdgeCases, BC_DECL_030_Tentativedefinitionsandrepeateddeclarations) {
+    expectSafe(R"src(int *OWNER g;
+int *OWNER g;
+extern int *OWNER g;
+)src", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_DECL_032_Mixedrolesneedexplicitinnerlevels) {
+    expectRejected(R"src(void make(int **MUT_BORROW out) { *out = malloc(sizeof **out); }
+void make_ok(int *OWNER *MUT_BORROW out) { *out = malloc(sizeof **out); }
+)src", "err_role_conversion", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_DECL_034_Typedefinnerroleswithanunannotatedouterlevel) {
+    expectRejected(R"src(typedef int *OWNER owned_int;
+void f(owned_int *p);
+owned_int g;
+)src", "err_ptr_missing_role", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_DECL_035_Functionpointerlevels) {
+    expectSafe(R"src(void set_cb(void (**MUT_BORROW slot)(int), void (*cb)(int));
+)src", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_DECL_037_Inferredandtypeoftypes) {
+    expectRejected(R"src(void f(int *OWNER p) { auto q = p; free(q); free(p); }
+void g(int *OWNER p) { __auto_type q = p; typeof(p) r = 0; typeof_unqual(p) s = 0; }
+)src", "err_use_after_move", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_DECL_039_Unnamedparametersanddeclarationidentity) {
+    expectSafe(R"src(void consume(int *OWNER, int *BORROW);
+void consume(int *OWNER item, int *BORROW view) { free(item); }
+)src", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_LIFE_006_Staticlocalthatstoresanautomaticaddress) {
+    expectRejected(R"src(int f(void) {
+    static int *BORROW keep;
+    int x = 1;
+    int r = keep ? *keep : 0;
+    keep = &x;
+    return r;
+}
+)src", "err_static_borrow_esc", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_LIFE_008_Automaticcompoundliteral) {
+    expectRejected(R"src(int f(int c) {
+    int *BORROW p = 0;
+    if (c) p = (int[]){1, 2};
+    return *p;
+}
+int *BORROW g(void) { return (int[]){1, 2, 3}; }
+)src", "err_dangling_borrow", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_LIFE_009_Staticandfilescopecompoundliterals) {
+    expectSafe(R"src(int *BORROW p = (int[]){2, 4};
+int *BORROW f(void) { return (static int[]){1}; }
+)src", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_LIFE_010_Temporarywithanarraymember) {
+    expectRejected(R"src(struct S { int a[2]; };
+struct S mk(void);
+int f(void) { int *BORROW p = mk().a; return *p; }
+int g(struct S s1, struct S s2, int c) { int *BORROW p = (c ? s1 : s2).a; return p[0]; }
+)src", "err_dangling_borrow", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_LIFE_021_Growthbyrealloc) {
+    expectRejected(R"src(int *BORROW *OWNER a = calloc(2, sizeof *a);
+int *BORROW *OWNER b = realloc(a, 4 * sizeof *b);
+int *BORROW p = b[3];
+)src", "err_extract", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_OWN_001_Allowedsourcesofanowner) {
+    expectRejected(R"src(int x;
+int *OWNER a = &x;
+char *OWNER s = "abc";
+int *OWNER m = malloc(4);
+int *OWNER b = &*m;
+int *BORROW r = b;
+void take(int *OWNER p);
+void f(void) { take(r); }
+)src", "err_role_conversion", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_OWN_002_Freeofanobjectthatwasnotallocated) {
+    expectRejected(R"src(void f(void) { int x = 0; int *OWNER p = &x; free(p); }
+)src", "err_role_conversion", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_OWN_004_Freeofaninteriorpointer) {
+    expectRejected(R"src(struct S { int f; };
+struct S { int f; };
+void f(void) {
+    struct S *OWNER s = malloc(sizeof *s);
+    free(&s->f);
+}
+)src", "err_wrong_destroy", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_OWN_018_Pointertointeger) {
+    expectRejected(R"src(void f(void) {
+    int *OWNER p = malloc(4);
+    uintptr_t n = (uintptr_t)p;
+}
+)src", "err_leak", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_OWN_019_Pointertoboolandcomparisons) {
+    expectSafe(R"src(int *OWNER p = malloc(4);
+if (!p) return;
+bool ok = (bool)p;
+int *BORROW q = p;
+if (p == q) { }
+free(p);
+)src", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_OWN_020_Conditionaloperatorwithpointers) {
+    expectRejected(R"src(int x; int *BORROW p;
+int x;
+int *BORROW p;
+void f(int c, int *OWNER own, int *BORROW brw) {
+    { int z; p = c ? &x : &z; }
+    *p = 1;
+    free(c ? own : brw);
+}
+)src", "err_dangling_borrow", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_OWN_023_Erasingthetypeofanowner) {
+    expectRejected(R"src(void f(void) {
+    FILE *OWNER f = fopen("a", "r");
+    void *OWNER v = f;
+    int *OWNER m = malloc(sizeof *m);
+    void *OWNER w = m;
+    free(w);
+    (void)v;
+}
+)src", "err_leak", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_OWN_024_Onetypefromtwoallocators) {
+    expectSafe(R"src(struct Pool; struct T { int a; };
+struct T { int a; };
+struct T *OWNER pool_get(struct Pool *BORROW p);
+void f(struct Pool *BORROW p) { struct T *OWNER t = pool_get(p); free(t); }
+)src", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_OWN_025_Arenaallocation) {
+    expectRejected(R"src(void *MUT_BORROW arena_alloc(struct Arena *BORROW a LIFETIME_BOUND(return), size_t n);
+void arena_destroy(struct Arena *OWNER a);
+void f(struct Arena *OWNER a) {
+    int *MUT_BORROW x = arena_alloc(a, sizeof *x);
+    int *MUT_BORROW y = arena_alloc(a, sizeof *y);
+    *x = 1; *y = 2;
+    arena_destroy(a);
+    *x = 3;
+}
+)src", "err_extract", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_LOAN_002_Arraytopointerdecay) {
+    expectRejected(R"src(int *BORROW f(void) { int a[4] = {0}; return a; }
+int *BORROW g(void) { int buf[4]; return buf + 1; }
+void h(void) { int b[4]; use(b); }
+)src", "err_dangling_borrow", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_LOAN_003_Secondmutableborrow) {
+    expectRejected(R"src(int x;
+int *MUT_BORROW a = &x;
+int *MUT_BORROW b = &x;
+*a = 1;
+)src", "err_mut_conflict", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_LOAN_006_Readmodifywriteoperators) {
+    expectRejected(R"src(int *OWNER o = malloc(8);
+int *BORROW b = o;
+free(o);
+int v = *++b;
+)src", "err_freed_borrow", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_LOAN_007_Distinctfields) {
+    expectSafe(R"src(typedef struct { int a; int b; } s;
+s example = {0};
+int *MUT_BORROW a_mut = &example.a;
+int *MUT_BORROW b_mut = &example.b;
+)src", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_LOAN_008_Parentandchild) {
+    expectRejected(R"src(s example = {0};
+s *MUT_BORROW whole = &example;
+int *BORROW part = &example.a;
+whole->a = 1;
+)src", "err_mut_conflict", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_LOAN_010_Arithmeticonaborrow) {
+    expectRejected(R"src(int arr[4];
+int *MUT_BORROW a = &arr[0];
+int *MUT_BORROW b = &arr[1];
+int *MUT_BORROW c = a + 1;
+*b = 1; *c = 2;
+)src", "err_mut_conflict", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_LOAN_011_Pointerargumentsborrowthewholeobject) {
+    expectRejected(R"src(typedef struct Node { int v; } Node;
+typedef struct Node { int v; } Node;
+void g(Node *OWNER *MUT_BORROW p, Node *OWNER *MUT_BORROW q) { free(p[1]); free(*q); }
+void f(int *MUT_BORROW a, int *MUT_BORROW b);
+Node *OWNER arr[2];
+int x;
+void run(void) { g(&arr[0], &arr[1]); f(&x, &x); }
+)src", "err_mut_conflict", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_LOAN_013_Stringliterals) {
+    expectRejected(R"src(char *MUT_BORROW t = "abc";
+const char *BORROW ok = "abc";
+void f(void) { t[0] = 'x'; (void)ok; }
+)src", "err_role_conversion", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_LOAN_015_Addressofadereference) {
+    expectSafe(R"src(void f(int *BORROW p) {
+    int *BORROW b = &*p;
+    int *BORROW c = &p[2];
+    (void)b; (void)c;
+}
+)src", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_LOAN_018_Storeintoanotherparameterwithoutabound) {
+    expectSafe(R"src(struct Vec { int *BORROW items[8]; size_t n; };
+void push(struct Vec *MUT_BORROW v, int *BORROW item) { v->items[v->n++] = item; }
+)src", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_LOAN_019_Invalidlifetimeboundtargets) {
+    expectRejected(R"src(void a(int *BORROW p LIFETIME_BOUND(q));
+void b(int *BORROW p LIFETIME_BOUND(p));
+void c(int *BORROW p, int n LIFETIME_BOUND(p));
+void d(int *BORROW p LIFETIME_BOUND(return));
+)src", "err_contract_mismatch", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_LOAN_021_Invariancebehindamutabletarget) {
+    expectRejected(R"src(void put(int *BORROW *MUT_BORROW dst, int *BORROW src LIFETIME_BOUND(dst)) { *dst = src; }
+int g;
+void f(void) {
+    int *BORROW keep = &g;
+    { int x = 0; put(&keep, &x); }
+    int v = *keep;
+}
+)src", "err_dangling_borrow", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_LOAN_022_Sourceandtargetendatdifferentpoints) {
+    expectRejected(R"src(struct Vec { int *BORROW items[8]; size_t n; };
+void push(struct Vec *MUT_BORROW v, int *BORROW item) { v->items[v->n++] = item; }
+void pick(int *BORROW *MUT_BORROW out, int *BORROW a) { *out = a; }
+struct Vec { int *BORROW items[8]; size_t n; };
+void push(struct Vec *MUT_BORROW v, int *BORROW item) { v->items[v->n++] = item; }
+void pick(int *BORROW *MUT_BORROW out, int *BORROW a) { *out = a; }
+void f(struct Vec *MUT_BORROW v) {
+    { int x = 1; push(v, &x); }
+}
+void g(void) {
+    int *BORROW r;
+    { int x = 0; pick(&r, &x); }
+    r = &glob;
+    int v = *r;
+}
+int glob;
+)src", "err_dangling_borrow", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_LOAN_023_Mutablesourcefrozenwhilethetargetholdsit) {
+    expectRejected(R"src(struct MSlot { int *MUT_BORROW item; };
+void keep(struct MSlot *MUT_BORROW v, int *MUT_BORROW m LIFETIME_BOUND(v)) {
+    v->item = m;
+}
+void bad(void) {
+    int x = 0;
+    struct MSlot v = {0};
+    keep(&v, &x);
+    x = 1;
+    int y = *v.item;
+    v.item = NULL;
+}
+void ok(void) {
+    int x = 0;
+    struct MSlot v = {0};
+    keep(&v, &x);
+    int y = *v.item;
+    v.item = NULL;
+    x = 1;
+}
+)src", "err_mut_conflict", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_LOAN_024_Targetendsbeforethesource) {
+    expectSafe(R"src(struct Vec { int *BORROW items[8]; size_t n; };
+void push(struct Vec *MUT_BORROW v, int *BORROW item) { v->items[v->n++] = item; }
+void f(void) {
+    int *OWNER x = malloc(sizeof *x);
+    { struct Vec w = {0}; push(&w, x); }
+    free(x);
+}
+)src", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_LOAN_026_Boundsforwardedthroughcalls) {
+    expectSafe(R"src(struct Vec { int *BORROW items[8]; size_t n; };
+void push(struct Vec *MUT_BORROW v, int *BORROW item) { v->items[v->n++] = item; }
+void pick(int *BORROW *MUT_BORROW out, int *BORROW a) { *out = a; }
+void outer(struct Vec *MUT_BORROW v, int *BORROW item LIFETIME_BOUND(v)) { push(v, item); }
+void bare(struct Vec *MUT_BORROW v, int *BORROW item) { push(v, item); }
+int *BORROW via(int *BORROW a LIFETIME_BOUND(return)) { int *BORROW r; pick(&r, a); return r; }
+)src", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_LOAN_027_Targetwithseveralpointerlevels) {
+    expectRejected(R"src(void deep(int *BORROW *MUT_BORROW *MUT_BORROW out, int *BORROW a LIFETIME_BOUND(out));
+)src", "err_extract", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_LOAN_028_Precisionofaparametertarget) {
+    expectRejected(R"src(struct Pair { int *BORROW a; int *BORROW b; };
+void set_a(struct Pair *MUT_BORROW p, int *BORROW x LIFETIME_BOUND(p)) { p->a = x; }
+void f(struct Pair *MUT_BORROW p) { { int y = 0; set_a(p, &y); } int v = *p->b; }
+)src", "err_dangling_borrow", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_LOAN_029_Sourceandtargetthatalias) {
+    expectRejected(R"src(struct Vec { int *BORROW items[8]; size_t n; };
+void push(struct Vec *MUT_BORROW v, int *BORROW item) { v->items[v->n++] = item; }
+struct Vec { int *BORROW items[8]; size_t n; };
+void push(struct Vec *MUT_BORROW v, int *BORROW item) { v->items[v->n++] = item; }
+void f(struct Vec *MUT_BORROW v) {
+    push(v, &v->items[0]);
+    v->n = 0;
+}
+)src", "err_mut_conflict", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_LOAN_032_Returnandparametertargetstogether) {
+    expectRejected(R"src(struct Vec { int *BORROW items[8]; size_t n; };
+struct Vec { int *BORROW items[8]; size_t n; };
+int *BORROW stash(struct Vec *MUT_BORROW v, int *BORROW item LIFETIME_BOUND(v, return)) { v->items[v->n++] = item; return item; }
+void f(struct Vec *MUT_BORROW v) {
+    int *BORROW r;
+    { int x = 0; r = stash(v, &x); }
+    int a = *r;
+}
+)src", "err_dangling_borrow", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_CALL_005_Castsbetweenfunctiontypes) {
+    expectRejected(R"src(void borrow_only(int *BORROW p);
+void owner_only(int *OWNER p);
+void f(void) {
+    void (*fp)(int *OWNER) = (void (*)(int *OWNER))borrow_only;
+    void *v = (void *)owner_only;
+    (void)fp; (void)v;
+}
+)src", "err_cast", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_CALL_008_printfandscanffamilies) {
+    expectRejected(R"src(void f(void) {
+    int x; int b; char buf[8]; char *q;
+    printf("%n", &x);
+    scanf("%d", b);
+    sscanf(buf, "%p", &q);
+}
+)src", "err_extract", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_CALL_009_Signalhandlers) {
+    expectRejected(R"src(int *OWNER g;
+void h(int s) { free(g); }
+int main(void) { g = malloc(4); signal(SIGINT, h); *g = 1; free(g); return 0; }
+)src", "err_unbodied_fn", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_CALL_010_Exithandlers) {
+    expectRejected(R"src(int *OWNER g;
+void bye(void) { free(g); }
+int main(void) { g = malloc(4); atexit(bye); free(g); return 0; }
+)src", "err_unbodied_fn", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_CALL_011_Constructorsanddestructors) {
+    expectRejected(R"src(__attribute__((constructor)) void init(void) { free(g); }
+__attribute__((destructor)) static void fin(void);
+)src", "err_banned_decl", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_CALL_012_Threads) {
+    expectRejected(R"src(int worker(void *arg) { return *(int *)arg; }
+int main(void) { thrd_t t; int local = 1; thrd_create(&t, worker, &local); return 0; }
+)src", "err_unbodied_fn", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_CALL_013_Callstounprototypedfunctions) {
+    const std::vector<std::string> flags = {std::string("-std=c17"), std::string("-I") + BCHK_TEST_INCLUDE_DIR};
+    const std::string source = R"src(int g();
+void h(int *OWNER p) { g(p); }
+int g(int *OWNER q) { free(q); return 0; }
+void k(int *OWNER p) { other(p); }
+int other();
+)src";
+    expectSafe(analyzeSrcString(default_include_str + source, flags), source);
+}
+
+TEST(DocEdgeCases, BC_CALL_014_KRdefinitions) {
+    const std::vector<std::string> flags = {std::string("-std=c17"), std::string("-I") + BCHK_TEST_INCLUDE_DIR};
+    const std::string source = R"src(int g(q, n) int *OWNER q; int n; { free(q); return n; }
+int h(r) int *r; { return *r; }
+)src";
+    expectRejected(analyzeSrcString(default_include_str + source, flags), source, "err_ptr_missing_role");
+}
+
+TEST(DocEdgeCases, BC_RET_003_Ownerresultfromanonownersource) {
+    expectRejected(R"src(int *OWNER f(int *BORROW b) { return b; }
+int *OWNER g(void) { static int s; return &s; }
+int *OWNER h(int *OWNER p) { return p + 1; }
+)src", "err_role_conversion", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_RET_004_Ownerresultboundtoaborrow) {
+    expectRejected(R"src(int *OWNER make(void);
+void f(void) { int *BORROW b = make(); int v = *b; }
+)src", "err_role_conversion", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_RET_007_Returningpartofaborrowedobject) {
+    expectSafe(R"src(struct S { int x; int *BORROW p; };
+int *BORROW fx(struct S *BORROW s LIFETIME_BOUND(return)) { return &s->x; }
+int *BORROW fp(struct S *BORROW s LIFETIME_BOUND(return)) { return s->p; }
+)src", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_RET_008_Movinganownerwhileitisborrowed) {
+    expectRejected(R"src(int *OWNER f(int *BORROW *MUT_BORROW out) {
+    int *OWNER p = malloc(4);
+    *out = p;
+    return p;
+}
+)src", "err_borrow_moved", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_RET_009_Nullownerresult) {
+    expectSafe(R"src(int *OWNER f(int c) { if (c) return malloc(4); return NULL; }
+void g(int c) { int *OWNER p = f(c); free(p); }
+)src", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_RET_010_Returnroleonredeclarations) {
+    expectRejected(R"src(int *OWNER make(void);
+int *BORROW make(void) { static int s; return &s; }
+)src", "err_contract_mismatch", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_RET_011_Wherethereturnroleiswritten) {
+    expectRejected(R"src(OWNER char *a(void);
+char *OWNER b(void);
+char **c(void);
+char *BORROW *OWNER d(void);
+char **OWNER e(void);
+)src", "err_ptr_missing_role", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_RET_012_Structresultwithpointerfields) {
+    expectRejected(R"src(struct S { int *BORROW p; int *OWNER o; };
+struct S mk(void) { int x = 0; struct S s = { &x, malloc(4) }; return s; }
+)src", "err_dangling_ret", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_RET_013_voidpointerownerresult) {
+    expectRejected(R"src(void *OWNER make(size_t n);
+void f(void) { struct T *OWNER t = make(sizeof *t); free(t); }
+)src", "err_unbodied_fn", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_RET_016_Takinganowneroutofanoutparameter) {
+    expectRejected(R"src(int *OWNER take(int *OWNER *MUT_BORROW slot) { return *slot; }
+)src", "err_borrow_moved", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_RET_017_Borrowoutparameter) {
+    expectRejected(R"src(void pick(int *BORROW *MUT_BORROW out, int *BORROW a LIFETIME_BOUND(out)) { *out = a; }
+void nobound(int *BORROW *MUT_BORROW out, int *BORROW a) { *out = a; }
+void local(int *BORROW *MUT_BORROW out) { int x = 0; *out = &x; }
+void stat(int *BORROW *MUT_BORROW out) { static int s; *out = &s; }
+void caller(void) { int *BORROW r; { int x = 0; pick(&r, &x); } int v = *r; }
+)src", "err_dangling_borrow", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_GLOB_005_Overlappingreturnedloans) {
+    expectRejected(R"src(int g_val;
+GLOBALS(returns(g_val)) int *MUT_BORROW slot(void) { return &g_val; }
+void f(void) { int *MUT_BORROW a = slot(); int *MUT_BORROW b = slot(); *a = 1; *b = 2; }
+)src", "err_mut_conflict", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_GLOB_006_Argumentstoredintoaglobal) {
+    expectRejected(R"src(int *BORROW g_last;
+void cache(int *BORROW p LIFETIME_BOUND(g_last)) { g_last = p; }
+int s;
+void ok(void) { cache(&s); }
+void bad(void) { int x = 0; cache(&x); }
+void reset(void) { int x = 0; cache(&x); g_last = NULL; }
+)src", "err_static_borrow_esc", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_GLOB_007_Storeintoaglobalwithoutabound) {
+    expectSafe(R"src(int *BORROW g_last;
+void cache(int *BORROW p) { g_last = p; }
+)src", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_GLOB_010_Effectsthroughcalleesandrecursion) {
+    expectSafe(R"src(int counter;
+GLOBALS(writes(counter)) void bump(void) { counter++; }
+void outer(void) { bump(); }
+GLOBALS(writes(counter)) void rec(int n) { if (n) { counter++; rec(n - 1); } }
+)src", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_GLOB_011_Effectonredeclarations) {
+    expectRejected(R"src(GLOBALS(reads(counter)) void bump(void);
+GLOBALS(writes(counter)) void bump(void) { counter++; }
+)src", "err_contract_mismatch", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_GLOB_012_Invalideffectitems) {
+    expectRejected(R"src(int n;
+GLOBALS(reads(missing)) void a(void);
+GLOBALS(drops(n)) void b(void);
+void c(int x) GLOBALS(reads(x));
+)src", "err_effect_unknown", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_GLOB_014_Staticlocalreturnedbyafunction) {
+    expectRejected(R"src(GLOBALS(returns(buf)) char *BORROW fmt(int v) { static char buf[16]; buf[0] = (char)v; return buf; }
+void f(void) { char *BORROW a = fmt(1); char *BORROW b = fmt(2); char c = a[0]; }
+)src", "err_dangling_borrow", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_GLOB_016_Globalsthecallercannotname) {
+    expectSafe(R"src(GLOBALS(writes(@cache)) void cache_put(int v);
+GLOBALS(returns(@cache)) const int *BORROW cache_get(void);
+)src", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_GLOB_018_Globalownersattheendoftheprogram) {
+    expectSafe(R"src(int *OWNER g_buf;
+int main(void) { g_buf = malloc(16); return 0; }
+)src", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_GLOB_020_Parentandchildoverlap) {
+    expectRejected(R"src(struct In { int x; int y; };
+struct State { struct In a; int b; } g_state;
+GLOBALS(writes(g_state.a)) void set_a(void);
+GLOBALS(reads(g_state.a.x)) int get_ax(void);
+void f(void) { struct State *BORROW w = &g_state; set_a(); int v = w->b; }
+void g(void) { int *MUT_BORROW px = &g_state.a.x; int v = get_ax(); *px = 1; }
+)src", "err_mut_conflict", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_GLOB_022_Wholeobjectoperations) {
+    expectRejected(R"src(struct State { int a; int b; } g_state;
+GLOBALS(reads(g_state.a)) int copy(void) { struct State c = g_state; return c.a; }
+GLOBALS(writes(g_state.a)) void wipe(void) { memset(&g_state, 0, sizeof g_state); }
+void use(struct State *BORROW s);
+GLOBALS(reads(g_state.a)) void pass(void) { use(&g_state); }
+)src", "err_effect_uncovered", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_GLOB_023_Arraymembers) {
+    expectRejected(R"src(struct State { int arr[8]; } g_state;
+GLOBALS(writes(g_state.arr[3])) void set3(void) { g_state.arr[3] = 1; }
+GLOBALS(writes(g_state.arr[3])) void seti(int i) { g_state.arr[i] = 1; }
+GLOBALS(writes(g_state.arr[*])) void setany(int i) { g_state.arr[i] = 1; }
+void f(void) { int *MUT_BORROW p = &g_state.arr[1]; set3(); setany(0); *p = 2; }
+)src", "err_effect_unknown", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_GLOB_025_Anonymousandnestedmembers) {
+    expectSafe(R"src(struct State { struct { int a; int b; }; int c; } g_state;
+GLOBALS(writes(g_state.a)) void set_a(void) { g_state.a = 1; }
+)src", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_GLOB_026_Invalidmemberpaths) {
+    expectRejected(R"src(struct State { int a; int arr[4]; int *BORROW p; } g_state;
+GLOBALS(reads(g_state.missing)) void a(void);
+GLOBALS(reads(g_state->a)) void b(void);
+GLOBALS(reads(g_state.a[0])) void c(void);
+GLOBALS(reads(g_state.arr[9])) void d(void);
+GLOBALS(reads(g_state.p.x)) void e(void);
+)src", "err_effect_unknown", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_GLOB_027_Dropeffectonamember) {
+    expectRejected(R"src(struct State { int *OWNER buf; int n; } g_state;
+GLOBALS(drops(g_state.buf)) void reset(void) { free(g_state.buf); g_state.buf = NULL; }
+void f(void) { int *BORROW b = g_state.buf; int *BORROW pn = &g_state.n; reset(); int v = *pn; int w = *b; }
+)src", "err_dangling_borrow", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_GLOB_028_Returnedmemberloan) {
+    expectRejected(R"src(struct State { int a; int b; } g_state;
+GLOBALS(returns(g_state.a)) int *BORROW get_a(void) { return &g_state.a; }
+GLOBALS(writes(g_state.b)) void set_b(void);
+GLOBALS(writes(g_state.a)) void set_a(void);
+void f(void) { int *BORROW r = get_a(); set_b(); int v = *r; }
+void g(void) { int *BORROW r = get_a(); set_a(); int v = *r; }
+)src", "err_dangling_borrow", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_GLOB_029_Memberpathsonredeclarationsandacrosstranslationunits) {
+    expectRejected(R"src(GLOBALS(writes(g_state.a)) void set_a(void);
+GLOBALS(writes(g_state.b)) void set_a(void) { g_state.b = 1; }
+)src", "err_contract_mismatch", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_GLOB_030_Overlappingitemsinonedeclaration) {
+    expectSafe(R"src(struct State { int a; int b; } g_state;
+GLOBALS(reads(g_state), writes(g_state.a)) void f(void);
+)src", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_GLOB_031_Memberpathsonopaquegroups) {
+    expectRejected(R"src(GLOBALS(writes(@cache.count)) void cache_put(int v);
+)src", "err_effect_unknown", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_GLOB_032_Memberpathsonstaticlocalsandblockscopeextern) {
+    expectSafe(R"src(struct State { int a; };
+struct State g_state;
+GLOBALS(returns(st.buf)) char *BORROW name(void) { static struct { char buf[8]; int n; } st; return st.buf; }
+GLOBALS(writes(g_state.a)) void set_a(void) { extern struct State g_state; g_state.a = 1; }
+)src", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_GLOB_033_Livenessofaloanheldinaglobal) {
+    expectRejected(R"src(int *BORROW g_ptr;
+GLOBALS(reads(g_ptr)) int peek(void) { return *g_ptr; }
+void other(void);
+void ok(void) { int x = 1; g_ptr = &x; int v = peek(); g_ptr = NULL; }
+void quiet(void) { int x = 1; g_ptr = &x; other(); g_ptr = NULL; }
+void leak(void) { int x = 1; g_ptr = &x; }
+)src", "err_static_borrow_esc", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_GLOB_034_Callsthatmaywriteaglobalkeepitsloans) {
+    expectRejected(R"src(int *BORROW g_ptr;
+GLOBALS(writes(g_ptr)) void maybe_clear(int c) { if (c) g_ptr = NULL; }
+void f(int c) { int x = 1; g_ptr = &x; maybe_clear(c); }
+)src", "err_static_borrow_esc", doc_include_str, true);
+}
+
+TEST(DocEdgeCases, BC_GLOB_035_Ownereffectsandreturnedgloballoans) {
+    expectRejected(R"src(int *OWNER g;
+GLOBALS(returns(g)) int *OWNER duplicate(void);
+void f(void) { int *OWNER p = duplicate(); free(p); free(g); g = NULL; }
+)src", "err_global_poststate", doc_include_str, true);
 }
