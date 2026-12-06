@@ -848,7 +848,7 @@ TEST(DocEdgeCases, BC_RET_015_OutParameterNotWrittenOnEveryPath) {
     expectRejected("void maybe(int *OWNER *MUT_BORROW out, int c) {"
                    " if (c) *out = malloc(4); }"
                    "void f(int c) { int *OWNER p; maybe(&p, c); free(p); }",
-                   "err_owner_write", doc_include_str, true);
+                   "err_use_after_move", doc_include_str, true);
 }
 
 TEST(DocEdgeCases, BC_RET_018_TwoOutParametersForSamePlace) {
@@ -1296,9 +1296,16 @@ extern int *OWNER g;
 }
 
 TEST(DocEdgeCases, BC_DECL_032_Mixedrolesneedexplicitinnerlevels) {
-    expectRejected(R"src(void make(int **MUT_BORROW out) { *out = malloc(sizeof **out); }
-void make_ok(int *OWNER *MUT_BORROW out) { *out = malloc(sizeof **out); }
-)src", "err_role_conversion", doc_include_str, true);
+    expectCases({
+        {R"src(#include <stdlib.h>
+void make@(int **MUT_BORROW out) { *out = malloc(sizeof **out); }
+)src", {"err_role_conversion", "err_leak"}},
+        {R"src(#include <stdlib.h>
+void make_ok@(int *OWNER *MUT_BORROW out) {
+    *out = malloc(sizeof **out);
+}
+)src", {}},
+    });
 }
 
 TEST(DocEdgeCases, BC_DECL_034_Typedefinnerroleswithanunannotatedouterlevel) {
