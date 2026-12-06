@@ -318,6 +318,16 @@
     X(fresh_uninit, 1)                                                         \
     X(alloc_hold, 2)                                                           \
     X(fn_init_any, 2)                                                          \
+    X(out_param, 3)                                                            \
+    X(out_store, 3)                                                            \
+    X(out_may_uninit, 3)                                                       \
+    X(out_read_before_write, 2)                                                \
+    X(inferred_out, 2)                                                         \
+    X(inferred_init, 3)                                                        \
+    X(inferred_may_init, 2)                                                    \
+    X(effective_out, 2)                                                        \
+    X(effective_init, 3)                                                       \
+    X(effective_may_init, 2)                                                   \
     X(has_summary, 1)
 
 #define BCHK_ERR_RELATIONS(X)                                                  \
