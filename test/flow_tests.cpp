@@ -408,6 +408,17 @@ TEST(FlowLoan, ReplacingBorrowEndsLoan) {
                "}");
 }
 
+TEST(FlowLoanAlias, StoreThroughAliasUpdatesCallerSlot) {
+    expectRejected("void f(int *BORROW *MUT_BORROW out) {"
+                   "  int x = 0;"
+                   "  int *BORROW p = &x;"
+                   "  int *BORROW *MUT_BORROW q = out;"
+                   "  *q = p;"
+                   "  x = 1;"
+                   "}",
+                   "err_dangling_borrow");
+}
+
 TEST(FlowLoan, MutationBeforeBorrowIsAccepted) {
     expectSafe("void f(void) {"
                "  int x = 0;"

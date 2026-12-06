@@ -1368,6 +1368,11 @@ void buildErrorRules(Database &db, Interner &interner) {
     DL_RULE(db.query, (Point, Slot, Value),
             db.slot_holds(Point, Slot, Value) <=
                 db.event_store(Point, Slot, Value));
+    DL_RULE(db.query, (Point, DerefA, DerefB, First, Second, Value),
+            db.slot_holds(Point, DerefB, Value) <=
+                db.event_store(Point, DerefA, Value),
+            db.deref_base(DerefA, First), db.deref_base(DerefB, Second),
+            db.pointer_equal_before(Point, First, Second), First != Second);
     DL_RULE(db.query, (Point, Slot, Value, From),
             db.slot_holds(Point, Slot, Value) <= db.flow_edge(From, Point),
             db.slot_holds(From, Slot, Value), !db.strong_at(Point, Slot),
@@ -1388,6 +1393,21 @@ void buildErrorRules(Database &db, Interner &interner) {
             db.slot_holds(Entry, Place, Value) <= db.fn_entry(Fn, Entry),
             db.global_entry(Place, Global),
             db.slot_holds(Global, Place, Value));
+    DL_RULE(db.query, (Point, Target, Source, Value, Load),
+            db.pointer_equal_after(Point, Target, Source) <=
+                db.event_bind(Point, Target, Value), db.pointer_slot(Target),
+            db.event_load(Load, Source, Value), db.pointer_slot(Source),
+            Target != Source);
+    DL_RULE(db.query, (Point, Target, Source, Value, Load, Result),
+            db.pointer_equal_after(Point, Target, Source) <=
+                db.assign_value(Result, Point, Target, Value),
+            db.pointer_slot(Target), db.event_load(Load, Source, Value),
+            db.pointer_slot(Source), Target != Source);
+    DL_RULE(db.query, (Point, Target, Source, Value, Load),
+            db.pointer_equal_after(Point, Source, Target) <=
+                db.event_bind(Point, Target, Value), db.pointer_slot(Target),
+            db.event_load(Load, Source, Value), db.pointer_slot(Source),
+            Target != Source);
     DL_RULE(db.query, (Point, Slot, Value, Origin),
             db.slot_alias(Point, Slot, Origin) <=
                 db.slot_holds(Point, Slot, Value),
@@ -1408,6 +1428,14 @@ void buildErrorRules(Database &db, Interner &interner) {
             db.call_arg(Call, SourceIndex, SourceValue),
             db.value_origin_of(SourceValue, Origin),
             db.call_store_place(Call, TargetIndex, Place));
+    DL_RULE(db.query, (Point, First, Second),
+            db.pointer_equal_after(Point, First, Second) <=
+                db.pointer_equal_before(Point, First, Second),
+            !db.strong_at(Point, First), !db.strong_at(Point, Second));
+    DL_RULE(db.query, (Point, First, Second, From),
+            db.pointer_equal_before(Point, First, Second) <=
+                db.flow_edge(From, Point),
+            db.pointer_equal_after(From, First, Second));
     DL_RULE(db.query, (Call, Fn, Start, Mid, SourceIndex, Target, SourceValue,
                       Origin),
             db.slot_alias(Mid, Target, Origin) <=
