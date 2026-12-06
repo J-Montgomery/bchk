@@ -2156,6 +2156,10 @@ void buildErrorRules(Database &db, Interner &interner) {
                 db.out_param(Fn, Index, Place),
                 db.inferred_may_init(Fn, Index),
                 !db.out_read_before_write(Fn, Index));
+    DL_RULE(db.query, (Entry, Fn, Index, Place, Deref),
+            db.uninit_after(Entry, Deref) <=
+                db.fn_entry(Fn, Entry), db.inferred_out(Fn, Index),
+                db.fn_param(Fn, Index, Place), db.place_deref(Deref, Place));
     DL_RULE(db.query, (Fn, Index),
             db.effective_out(Fn, Index) <= db.fn_out(Fn, Index));
     DL_RULE(db.query, (Fn, Index),
@@ -3325,6 +3329,16 @@ void buildErrorRules(Database &db, Interner &interner) {
             db.err_role_conversion(Point, Name) <=
                 db.event_store(Point, Place, Value),
             db.mut_borrow_place(Place), db.shared_value(Value),
+            db.slot_name(Place, Name));
+    DL_RULE(db.query, (Point, Name, Place, Value),
+            db.err_role_conversion(Point, Name) <=
+                db.event_bind(Point, Place, Value),
+            db.mut_borrow_place(Place), db.alloc_value(Value),
+            db.slot_name(Place, Name));
+    DL_RULE(db.query, (Point, Name, Place, Value),
+            db.err_role_conversion(Point, Name) <=
+                db.event_store(Point, Place, Value),
+            db.mut_borrow_place(Place), db.alloc_value(Value),
             db.slot_name(Place, Name));
     DL_RULE(db.query, (Point, Name, Place, Value),
             db.err_role_conversion(Point, Name) <=
