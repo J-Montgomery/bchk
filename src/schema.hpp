@@ -197,6 +197,8 @@
     X(caller_move_source, 2)                                                   \
     X(loan_live_shared, 3)                                                     \
     X(loan_live_mutable, 3)                                                    \
+    X(retained_shared, 2)                                                      \
+    X(retained_mutable, 2)                                                     \
     X(unmoved_before, 2)                                                       \
     X(unmoved_after, 2)                                                        \
     X(init_store, 2)                                                           \

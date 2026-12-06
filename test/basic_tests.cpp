@@ -443,6 +443,24 @@ TEST(CallRoles, RetainedBorrowMustOutliveTheCaller) {
                "void f(void) { int x = 0; keep(&x); }");
 }
 
+TEST(CallRoles, RetainedSharedBorrowBlocksLaterWrite) {
+    expectRejected("void keep(int *BORROW p) RETAIN(p);"
+                   "void f(void) { int x = 0; keep(&x); x = 1; }",
+                   "err_mutated_borrow");
+}
+
+TEST(CallRoles, RetainedMutableBorrowBlocksLaterWrite) {
+    expectRejected("void keep(int *MUT_BORROW p) RETAIN(p);"
+                   "void f(void) { int x = 0; keep(&x); x = 1; }",
+                   "err_mut_conflict");
+}
+
+TEST(CallRoles, RetainedMutableBorrowBlocksLaterRead) {
+    expectRejected("void keep(int *MUT_BORROW p) RETAIN(p);"
+                   "void f(void) { int x = 0; keep(&x); int v = x; (void)v; }",
+                   "err_mut_conflict");
+}
+
 TEST(CallRoles, WeakerRolesAreAccepted) {
     expectCases({
         {"void take@0(int *BORROW p);"

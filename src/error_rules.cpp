@@ -1500,6 +1500,28 @@ void buildErrorRules(Database &db, Interner &interner) {
     DL_RULE(db.query, (Fn, Source, Target),
             db.effective_bound(Fn, Source, Target) <=
                 db.inferred_bound(Fn, Source, Target));
+    DL_RULE(db.query, (Call, Fn, Start, Mid, Index, Value, Origin, Point,
+                      Param, Level, Role),
+            db.retained_shared(Point, Origin) <=
+                db.fn_call(Call, Fn, Start), db.value_point(Call, Mid),
+            db.after_call(Mid, Point), db.fn_retain(Fn, Index),
+            db.call_arg(Call, Index, Value), db.value_origin_of(Value, Origin),
+            db.fn_param(Fn, Index, Param), db.role_resolved(Param, Level, Role),
+            Level == level0, Role == borrow_role);
+    DL_RULE(db.query, (Call, Fn, Start, Mid, Index, Value, Origin, Point,
+                      Param, Level, Role),
+            db.retained_mutable(Point, Origin) <=
+                db.fn_call(Call, Fn, Start), db.value_point(Call, Mid),
+            db.after_call(Mid, Point), db.fn_retain(Fn, Index),
+            db.call_arg(Call, Index, Value), db.value_origin_of(Value, Origin),
+            db.fn_param(Fn, Index, Param), db.role_resolved(Param, Level, Role),
+            Level == level0, Role == mut_borrow_role);
+    DL_RULE(db.query, (Next, Origin, Point),
+            db.retained_shared(Next, Origin) <= db.flow_edge(Point, Next),
+            db.retained_shared(Point, Origin));
+    DL_RULE(db.query, (Next, Origin, Point),
+            db.retained_mutable(Next, Origin) <= db.flow_edge(Point, Next),
+            db.retained_mutable(Point, Origin));
     DL_RULE(db.query, (Fn, Index, Target),
             db.has_escape(Fn, Index) <=
                 db.effective_bound(Fn, Index, Target));
@@ -2576,6 +2598,21 @@ void buildErrorRules(Database &db, Interner &interner) {
             db.shared_loan(Point, LoanSlot, Origin),
             db.place_overlap(Slot, Origin),
             db.loan_live_shared(Point, LoanSlot, Origin),
+            db.slot_name(Slot, Name));
+    DL_RULE(db.query, (Point, Slot, Value, Origin, Name),
+            db.err_mutated_borrow(Point, Name) <=
+                db.event_store(Point, Slot, Value),
+            db.retained_shared(Point, Origin), db.place_overlap(Slot, Origin),
+            db.slot_name(Slot, Name));
+    DL_RULE(db.query, (Point, Slot, Value, Origin, Name),
+            db.err_mut_conflict(Point, Name) <=
+                db.event_store(Point, Slot, Value),
+            db.retained_mutable(Point, Origin), db.place_overlap(Slot, Origin),
+            db.slot_name(Slot, Name));
+    DL_RULE(db.query, (Point, Slot, Value, Origin, Name),
+            db.err_mut_conflict(Point, Name) <=
+                db.event_load(Point, Slot, Value),
+            db.retained_mutable(Point, Origin), db.place_overlap(Slot, Origin),
             db.slot_name(Slot, Name));
     DL_RULE(db.query, (Point, Slot, Origin, Kind, Name),
             db.err_mutated_borrow(Point, Name) <=
