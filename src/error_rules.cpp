@@ -153,6 +153,9 @@ void buildErrorRules(Database &db, Interner &interner) {
             db.err_banned_decl(Point, Name) <= db.type_decl(Type, Point, Name),
             db.type_kind(Type, Kind), db.contains_pointer(Type),
             df::datalog::Member(Kind, {union_kind, atomic_kind}));
+    DL_RULE(db.query, (Point, Name),
+            db.err_banned_decl(Point, Name) <=
+                db.banned_declaration(Point, Name));
     DL_RULE(db.query, (Entity, Type, Point, Name),
             db.err_banned_decl(Point, Name) <=
                 db.decl_adjusted_type(Entity, Type),
@@ -1328,42 +1331,6 @@ void buildErrorRules(Database &db, Interner &interner) {
             db.interior_value(Value) <=
                 db.value_select(Value, Cond, Yes, No),
             db.interior_value(No));
-    DL_RULE(db.query, (Value, Place, Point, Slot),
-            db.compound_escape(Value) <= db.value_compound(Value, Place),
-            db.event_bind(Point, Slot, Value));
-    DL_RULE(db.query, (Value, Place, Point, Slot),
-            db.compound_escape(Value) <= db.value_compound(Value, Place),
-            db.event_store(Point, Slot, Value));
-    DL_RULE(db.query, (Value, Place, Call, Index),
-            db.compound_escape(Value) <= db.value_compound(Value, Place),
-            db.call_arg(Call, Index, Value));
-    DL_RULE(db.query, (Value, Place, Fn, Point),
-            db.compound_escape(Value) <= db.value_compound(Value, Place),
-            db.event_return(Fn, Point, Value));
-    DL_RULE(db.query, (Result, Point, Place, Rhs),
-            db.compound_escape(Result) <=
-                db.assign_value(Result, Point, Place, Rhs),
-            db.compound_escape(Rhs));
-    DL_RULE(db.query, (Value, Result, Point, Place, CompoundPlace),
-            db.compound_escape(Value) <=
-                db.assign_value(Result, Point, Place, Value),
-            db.value_compound(Value, CompoundPlace));
-    DL_RULE(db.query, (Value, Source, Kind, Type),
-            db.compound_escape(Value) <=
-                db.value_cast(Value, Source, Kind, Type),
-            db.compound_escape(Source));
-    DL_RULE(db.query, (Value, Cond, Yes, No),
-            db.compound_escape(Value) <=
-                db.value_select(Value, Cond, Yes, No),
-            db.compound_escape(Yes));
-    DL_RULE(db.query, (Value, Cond, Yes, No),
-            db.compound_escape(Value) <=
-                db.value_select(Value, Cond, Yes, No),
-            db.compound_escape(No));
-    DL_RULE(db.query, (Value, Left, Right),
-            db.compound_escape(Value) <= db.value_arith(Value, Left, Right),
-            db.compound_escape(Left));
-
     DL_RULE(db.query, (Point, Slot, Value),
             db.slot_holds(Point, Slot, Value) <=
                 db.event_bind(Point, Slot, Value));
@@ -2824,6 +2791,9 @@ void buildErrorRules(Database &db, Interner &interner) {
             db.err_contract_mismatch(Point, Name) <=
                 db.fn_param(Fn, Index, Place), db.role_conflict(Place, Level),
             db.decl_point(Place, Point), db.decl_name(Place, Name));
+    DL_RULE(db.query, (Point, Name),
+            db.err_contract_mismatch(Point, Name) <=
+                db.invalid_lifetime_bound(Point, Name));
     DL_RULE(db.query, (Fn, First, Second, Kind, Place),
             db.decl_effect_shared(Fn, First, Second, Kind, Place) <=
                 db.fn_decl_global_effect(Fn, First, Kind, Place),
@@ -2967,6 +2937,9 @@ void buildErrorRules(Database &db, Interner &interner) {
     DL_RULE(db.query, (Point, Base, Name),
             db.err_effect_unknown(Point, Name) <= db.store_base(Point, Base),
             db.slot_name(Base, Name), !db.base_known(Point, Base));
+    DL_RULE(db.query, (Point, Name),
+            db.err_effect_unknown(Point, Name) <=
+                db.invalid_effect(Point, Name));
 
     DL_RULE(db.query, (Fn, Place, Point, Name),
             db.err_effect_uncovered(Point, Name) <=
@@ -3530,10 +3503,6 @@ void buildErrorRules(Database &db, Interner &interner) {
             DestKind == function_kind,
             db.type_kind(SourcePointee, SourceKind),
             SourceKind != function_kind);
-    DL_RULE(db.query, (Point, Place, Value),
-            db.err_unsupported(Point, Place) <=
-                db.compound_escape(Value), db.value_compound(Value, Place),
-            db.value_point(Value, Point));
     DL_RULE(db.query, (Value, Level, Role),
             db.owner_cast(Value) <= db.role_resolved(Value, Level, Role),
             Level == level0,

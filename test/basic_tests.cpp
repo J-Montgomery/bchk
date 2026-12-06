@@ -82,13 +82,14 @@ TEST(Annotations, LifetimeBoundsAndGlobalsParse) {
         {"struct @0 { int a; } @1;"
          "GLOBALS(writes(@1.a)) void @2(void) { @1.a = 1; }",
          {}},
-        {"int @; GLOBALS(reads(missing)) void @0(void);", {"err_extract"}},
+        {"int @; GLOBALS(reads(missing)) void @0(void);",
+         {"err_effect_unknown"}},
         {"int *BORROW @(int *BORROW a LIFETIME_BOUND(missing))"
          " { return a; }",
-         {"err_extract"}},
+         {"err_contract_mismatch"}},
         {"struct @0 { int a; } @1;"
          "GLOBALS(reads(@1.missing)) void @2(void);",
-         {"err_extract"}},
+         {"err_effect_unknown"}},
     });
 }
 
@@ -542,7 +543,7 @@ TEST(LoanCycles, OneWayBoundIsAccepted) {
 
 TEST(LoanCycles, SelfBoundIsRejected) {
     expectRejected("void self(int *MUT_BORROW a LIFETIME_BOUND(a));",
-                   "err_extract");
+                   "err_contract_mismatch");
 }
 
 TEST(GlobalEffects, MovedGlobalOwnerMustBeRestored) {
@@ -693,10 +694,10 @@ TEST(Inference, DeclaredBoundMustCoverInferred) {
 TEST(Inference, ReturnedGlobalLoansAreInferred) {
     expectRejected("int counter;"
                    "int *BORROW cur(void) { return &counter; }"
-                   "GLOBALS(drops(counter)) void reset(void);"
+                   "GLOBALS(writes(counter)) void reset(void);"
                    "void f(void) { int *BORROW b = cur(); reset();"
                    " int v = *b; (void)v; }",
-                   "err_uaf");
+                   "err_mut_conflict");
 }
 
 TEST(Inference, DeclaredReturnMustCoverInferred) {
@@ -2242,9 +2243,9 @@ TEST(Catalog, Life006ReturnOfStaticLocalIsAccepted) {
 TEST(Catalog, Life008AutomaticCompoundLiteralIsRejected) {
     expectRejected("int f(int c) { int *BORROW p = 0;"
                    " if (c) p = (int[]){1, 2}; return *p; }",
-                   "err_unsupported");
+                   "err_uaf");
     expectRejected("int *BORROW g(void) { return (int[]){1, 2, 3}; }",
-                   "err_unsupported");
+                   "err_dangling_ret");
 }
 
 TEST(Catalog, Life009FileScopeCompoundLiteralIsAccepted) {
@@ -2256,11 +2257,11 @@ TEST(Catalog, Life009FileScopeCompoundLiteralIsAccepted) {
 TEST(Catalog, Life010TemporaryArrayMemberDecayIsRejected) {
     expectRejected("struct S { int a[2]; }; struct S mk(void);"
                    "int f(void) { int *BORROW p = mk().a; return *p; }",
-                   "err_extract");
+                   "err_uaf");
     expectRejected("struct S { int a[2]; };"
                    "int g(struct S s1, struct S s2, int c) {"
                    " int *BORROW p = (c ? s1 : s2).a; return p[0]; }",
-                   "err_extract");
+                   "err_uaf");
 }
 
 TEST(Catalog, Life021ReallocGrowthIsRejected) {
@@ -2371,19 +2372,19 @@ TEST(Catalog, Loan018InferredBoundChecksCaller) {
 
 TEST(Catalog, Loan019InvalidBoundTargetsAreRejected) {
     expectRejected("void a(int *BORROW p LIFETIME_BOUND(q));",
-                   "err_extract");
+                   "err_contract_mismatch");
     expectRejected("void b(int *BORROW p LIFETIME_BOUND(p));",
-                   "err_extract");
+                   "err_contract_mismatch");
     expectRejected("void c(int *BORROW p, int n LIFETIME_BOUND(p));",
-                   "err_extract");
+                   "err_contract_mismatch");
     expectRejected("void d(int *BORROW p LIFETIME_BOUND(return));",
-                   "err_extract");
+                   "err_contract_mismatch");
     expectRejected("void e(int *BORROW p LIFETIME_BOUND(q),"
                    " int *BORROW q);",
-                   "err_extract");
+                   "err_contract_mismatch");
     expectRejected("void f(int *OWNER p LIFETIME_BOUND(q),"
                    " int *MUT_BORROW q);",
-                   "err_extract");
+                   "err_contract_mismatch");
 }
 
 TEST(Catalog, Loan021InvarianceBehindMutableTarget) {
@@ -2469,7 +2470,7 @@ TEST(Catalog, Loan026ForwardedResultIsAccepted) {
 TEST(Catalog, Loan027MultiLevelTargetIsRejected) {
     expectRejected("void deep(int *BORROW *MUT_BORROW *MUT_BORROW out,"
                    " int *BORROW a LIFETIME_BOUND(out));",
-                   "err_extract");
+                   "err_contract_mismatch");
 }
 
 TEST(Catalog, Loan028LocalLoanLeftInCallerFieldIsRejected) {
@@ -2544,11 +2545,11 @@ TEST(Catalog, Call010ExitHandlerRegistrationIsRejected) {
 
 TEST(Catalog, Call011ConstructorAndDestructorAreRejected) {
     expectRejected("__attribute__((constructor)) void init(void) { }",
-                   "err_extract");
+                   "err_banned_decl");
     expectRejected("__attribute__((destructor)) void fin(void) { }",
-                   "err_extract");
+                   "err_banned_decl");
     expectRejected("__attribute__((constructor(101))) void init(void) { }",
-                   "err_extract");
+                   "err_banned_decl");
     expectRejected(
         "__attribute__((section(\".init_array\"))) void (*fp)(void) = 0;",
         "err_extract");
@@ -3000,9 +3001,11 @@ TEST(Catalog, Glob011RedeclarationEffectMismatch) {
 
 TEST(Catalog, Glob012InvalidEffectItems) {
     expectRejected("int n; GLOBALS(reads(missing)) void a(void);",
-                   "err_extract");
-    expectRejected("int n; GLOBALS(drops(n)) void b(void);", "err_extract");
-    expectRejected("void c(int x) GLOBALS(reads(x));", "err_extract");
+                   "err_effect_unknown");
+    expectRejected("int n; GLOBALS(drops(n)) void b(void);",
+                   "err_effect_unknown");
+    expectRejected("void c(int x) GLOBALS(reads(x));",
+                   "err_effect_unknown");
 }
 
 TEST(Catalog, Glob014StaticLocalReturnIsRejected) {
@@ -3097,15 +3100,15 @@ TEST(Catalog, Glob026InvalidMemberPaths) {
     const std::string def =
         "struct State { int a; int arr[4]; int *BORROW p; } g_state;";
     expectRejected(def + "GLOBALS(reads(g_state.missing)) void a(void);",
-                   "err_extract");
+                   "err_effect_unknown");
     expectRejected(def + "GLOBALS(reads(g_state->a)) void b(void);",
-                   "err_extract");
+                   "err_effect_unknown");
     expectRejected(def + "GLOBALS(reads(g_state.a[0])) void c(void);",
-                   "err_extract");
+                   "err_effect_unknown");
     expectRejected(def + "GLOBALS(reads(g_state.arr[9])) void d(void);",
-                   "err_extract");
+                   "err_effect_unknown");
     expectRejected(def + "GLOBALS(reads(g_state.p.x)) void e(void);",
-                   "err_extract");
+                   "err_effect_unknown");
 }
 
 TEST(Catalog, Glob027MemberDropInvalidatesLoan) {
@@ -3157,7 +3160,7 @@ TEST(Catalog, Glob030OverlappingItemsAreNormalized) {
 
 TEST(Catalog, Glob031OpaqueGroupMemberPath) {
     expectRejected("GLOBALS(writes(@cache.count)) void cache_put(int v);",
-                   "err_extract");
+                   "err_effect_unknown");
 }
 
 TEST(Catalog, Glob032StaticLocalAndBlockExternPaths) {

@@ -173,7 +173,7 @@ TEST(DocEdgeCases, BC_DECL_024_ImplementationDefinedAttributes) {
     expectRejected("extern int *OWNER h __attribute__((alias(\"g\")));",
                    "err_extract", doc_include_str, true);
     expectRejected("__attribute__((constructor)) void init(void);",
-                   "err_extract", doc_include_str, true);
+                   "err_banned_decl", doc_include_str, true);
 }
 
 TEST(DocEdgeCases, BC_DECL_026_AttributesWithoutTemporalEffect) {
@@ -483,7 +483,7 @@ TEST(DocEdgeCases, BC_LOAN_017_BoundBetweenInputParameters) {
                    " LIFETIME_BOUND(v->items[0]));"
                    "void f(struct Vec *MUT_BORROW v) {"
                    " { int x = 1; push(v, &x); } }",
-                   "err_extract", doc_include_str, true);
+                   "err_contract_mismatch", doc_include_str, true);
 }
 
 TEST(DocEdgeCases, BC_LOAN_020_BoundsOnCalleeChecks) {
@@ -507,7 +507,7 @@ TEST(DocEdgeCases, BC_LOAN_030_BoundedCallInLoop) {
                    " LIFETIME_BOUND(v->items[0]));"
                    "void f(struct Vec *MUT_BORROW v, int n) {"
                    " for (int i = 0; i < n; i++) { int x = i; push(v, &x); } }",
-                   "err_extract", doc_include_str, true);
+                   "err_contract_mismatch", doc_include_str, true);
 }
 
 TEST(DocEdgeCases, BC_LOAN_031_ConditionalBoundedCall) {
@@ -516,7 +516,7 @@ TEST(DocEdgeCases, BC_LOAN_031_ConditionalBoundedCall) {
                    " LIFETIME_BOUND(v->items[0]));"
                    "void f(struct Vec *MUT_BORROW v, int c) {"
                    " int x = 1; if (c) push(v, &x); }",
-                   "err_extract", doc_include_str, true);
+                   "err_contract_mismatch", doc_include_str, true);
 }
 
 TEST(DocEdgeCases, BC_LOAN_033_BoundsOnFunctionsWithoutBody) {
@@ -1337,13 +1337,16 @@ TEST(DocEdgeCases, BC_LIFE_006_Staticlocalthatstoresanautomaticaddress) {
 }
 
 TEST(DocEdgeCases, BC_LIFE_008_Automaticcompoundliteral) {
-    expectRejected(R"src(int f(int c) {
+    expectCases({
+        {R"src(int f(int c) {
     int *BORROW p = 0;
     if (c) p = (int[]){1, 2};
     return *p;
 }
-int *BORROW g(void) { return (int[]){1, 2, 3}; }
-)src", "err_dangling_borrow", doc_include_str, true);
+)src", {"err_uaf", "err_uaf"}},
+        {R"src(int *BORROW g(void) { return (int[]){1, 2, 3}; }
+)src", {"err_dangling_ret"}},
+    });
 }
 
 TEST(DocEdgeCases, BC_LIFE_009_Staticandfilescopecompoundliterals) {
@@ -1351,11 +1354,17 @@ TEST(DocEdgeCases, BC_LIFE_009_Staticandfilescopecompoundliterals) {
 }
 
 TEST(DocEdgeCases, BC_LIFE_010_Temporarywithanarraymember) {
-    expectRejected(R"src(struct S { int a[2]; };
-struct S mk(void);
+    expectCases({
+        {R"src(struct S@ { int a[2]; };
+struct S@ mk(void);
 int f(void) { int *BORROW p = mk().a; return *p; }
-int g(struct S s1, struct S s2, int c) { int *BORROW p = (c ? s1 : s2).a; return p[0]; }
-)src", "err_dangling_borrow", doc_include_str, true);
+)src", {"err_uaf", "err_uaf"}},
+        {R"src(struct S@ { int a[2]; };
+int g(struct S@ s1, struct S@ s2, int c) {
+    int *BORROW p = (c ? s1 : s2).a; return p[0];
+}
+)src", {"err_uaf"}},
+    });
 }
 
 TEST(DocEdgeCases, BC_LIFE_021_Growthbyrealloc) {
@@ -1628,7 +1637,7 @@ int *BORROW via(int *BORROW a LIFETIME_BOUND(return)) { int *BORROW r; pick(&r, 
 
 TEST(DocEdgeCases, BC_LOAN_027_Targetwithseveralpointerlevels) {
     expectRejected(R"src(void deep(int *BORROW *MUT_BORROW *MUT_BORROW out, int *BORROW a LIFETIME_BOUND(out));
-)src", "err_extract", doc_include_str, true);
+)src", "err_contract_mismatch", doc_include_str, true);
 }
 
 TEST(DocEdgeCases, BC_LOAN_028_Precisionofaparametertarget) {

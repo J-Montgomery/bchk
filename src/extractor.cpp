@@ -327,6 +327,9 @@ class FactExtractorVisitor
     Sym stringPlace(const clang::StringLiteral *lit);
     Sym compoundPlace(const clang::CompoundLiteralExpr *lit);
     Sym temporaryPlace(clang::QualType type, const clang::Expr *expr);
+    Sym temporaryForExpr(const clang::Expr *expr);
+    bool inSecondaryBody(const clang::Stmt *stmt,
+                         const clang::Stmt *scope) const;
 
     Sym decodeExpr(const clang::Expr *expr, const Points &points);
     void emitOperand(Sym parent, Sym parent_start, const clang::Expr *child,
@@ -389,6 +392,9 @@ class FactExtractorVisitor
     Sym resolveGlobalPath(const PendingAnnotation &pending,
                           std::string_view path,
                           clang::QualType *out_type = nullptr);
+    void contractFailure(const PendingAnnotation &pending,
+                         std::string_view name);
+    void effectFailure(const PendingAnnotation &pending, std::string_view name);
 
     Sym mintPoint(std::string_view label, const Stmt *stmt, bool start);
     Sym declPoint(const clang::Decl *decl, std::string_view label);
@@ -459,10 +465,10 @@ class FactExtractorVisitor
     std::unordered_map<std::string, Sym> const_values;
     std::unordered_map<const clang::Expr *, Sym> expr_values;
     std::unordered_map<const clang::CallExpr *, Sym> call_invocations;
+    std::unordered_map<const clang::Expr *, Sym> temporary_places;
     std::unordered_map<std::string, Sym> child_places;
     std::unordered_map<Sym, clang::QualType> place_types;
     std::unordered_map<const clang::CompoundLiteralExpr *, Sym> compound_places;
-    std::unordered_set<Sym> automatic_compounds;
     std::unordered_map<const clang::StringLiteral *, Sym> string_places;
     std::unordered_map<const VarDecl *, Sym> global_entries;
     std::unordered_map<const VarDecl *, GlobalPending> global_pending;
@@ -471,6 +477,9 @@ class FactExtractorVisitor
     std::unordered_map<Sym, std::unordered_map<std::string, GlobalInfo>>
         static_names;
     std::unordered_map<Sym, std::vector<Sym>> scope_literals;
+    std::unordered_map<Sym, std::vector<Sym>> scope_end_points;
+    std::unordered_map<Sym, const clang::CFGBlock *> compound_blocks;
+    const clang::CFGBlock *current_block = nullptr;
     std::unordered_set<const Stmt *> decoded_stmts;
     std::unordered_set<const Stmt *> ordered_exprs;
     std::unordered_set<const VarDecl *> emitted_vars;
@@ -1852,6 +1861,44 @@ const Stmt *FactExtractorVisitor::normalizeScope(const Stmt *stmt) const {
     return stmt;
 }
 
+bool FactExtractorVisitor::inSecondaryBody(const clang::Stmt *stmt,
+                                           const clang::Stmt *scope) const {
+    if (stmt == nullptr || scope == nullptr) {
+        return false;
+    }
+    const auto contains = [&](const clang::Stmt *root) {
+        for (const clang::Stmt *cur = stmt; cur != nullptr;) {
+            if (cur == root) {
+                return true;
+            }
+            const auto found = parents.find(cur);
+            if (found == parents.end()) {
+                break;
+            }
+            cur = found->second;
+        }
+        return false;
+    };
+    if (const auto *branch = clang::dyn_cast<clang::IfStmt>(scope)) {
+        return contains(branch->getThen()) ||
+               (branch->getElse() != nullptr &&
+                contains(branch->getElse()));
+    }
+    if (const auto *loop = clang::dyn_cast<clang::WhileStmt>(scope)) {
+        return contains(loop->getBody());
+    }
+    if (const auto *loop = clang::dyn_cast<clang::DoStmt>(scope)) {
+        return contains(loop->getBody());
+    }
+    if (const auto *loop = clang::dyn_cast<clang::ForStmt>(scope)) {
+        return contains(loop->getBody());
+    }
+    if (const auto *selection = clang::dyn_cast<clang::SwitchStmt>(scope)) {
+        return contains(selection->getBody());
+    }
+    return false;
+}
+
 Sym FactExtractorVisitor::scopeSym(const Stmt *stmt) {
     const Stmt *scope_stmt = normalizeScope(stmt);
     if (scope_stmt == nullptr) {
@@ -2054,18 +2101,15 @@ void FactExtractorVisitor::emitScopeEnd(const Stmt *trigger, Sym point) {
                        normalizeScope(trigger))) {
         handle_stmt(selection->getInit());
     }
-    const Sym scope = scopeSym(trigger);
-    if (const auto found = scope_literals.find(scope);
-        found != scope_literals.end()) {
-        for (const Sym literal : found->second) {
-            facts.lifetime_end.push_back({literal, point});
-        }
-    }
 }
 
 void FactExtractorVisitor::extractFunction(const FunctionDecl *fd, Sym fn) {
     current_fn = fd->getNameAsString();
     current_fn_sym = fn;
+    scope_literals.clear();
+    scope_end_points.clear();
+    compound_blocks.clear();
+    temporary_places.clear();
     buildParentMap(fd->getBody());
 
     const Sym entry = mintPoint("fn-entry", fd->getBody(), false);
@@ -2135,6 +2179,7 @@ void FactExtractorVisitor::emitCfg(const FunctionDecl *fd, Sym entry,
         if (block == &cfg->getEntry() || block == &cfg->getExit()) {
             continue;
         }
+        current_block = block;
         Sym first = -1;
         Sym last = -1;
         auto append = [&](Sym point) {
@@ -2186,6 +2231,7 @@ void FactExtractorVisitor::emitCfg(const FunctionDecl *fd, Sym entry,
                 const Sym point = mintPoint("scope-end", trigger, false);
                 append(point);
                 facts.scope_end.push_back({point, scopeSym(trigger)});
+                scope_end_points[scopeSym(trigger)].push_back(point);
                 emitScopeEnd(trigger, point);
                 continue;
             }
@@ -2238,6 +2284,30 @@ void FactExtractorVisitor::emitCfg(const FunctionDecl *fd, Sym entry,
             }
         }
     }
+
+    for (const auto &[scope, literals] : scope_literals) {
+        for (const Sym literal : literals) {
+            const auto block = compound_blocks.find(literal);
+            if (block != compound_blocks.end() && block->second != nullptr) {
+                const auto found = tail.find(block->second);
+                if (found != tail.end() && found->second >= 0) {
+                    facts.lifetime_end.push_back({literal, found->second});
+                }
+                continue;
+            }
+            const auto ends = scope_end_points.find(scope);
+            if (ends == scope_end_points.end()) {
+                if (current_exit >= 0) {
+                    facts.lifetime_end.push_back({literal, current_exit});
+                }
+                continue;
+            }
+            for (const Sym point : ends->second) {
+                facts.lifetime_end.push_back({literal, point});
+            }
+        }
+    }
+    current_block = nullptr;
 }
 
 Sym FactExtractorVisitor::nullBranchSlot(const Stmt *terminator,
@@ -2583,7 +2653,8 @@ Sym FactExtractorVisitor::compoundPlace(const clang::CompoundLiteralExpr *lit) {
     const Sym place =
         interner.freshen("literal:compound:" + std::to_string(++place_seq));
     compound_places[lit] = place;
-    facts.place_storage.push_back({place, interner.intern("literal")});
+    facts.place_storage.push_back(
+        {place, interner.intern(lit->isFileScope() ? "static" : "automatic")});
     facts.place_type.push_back({place, typeSym(lit->getType())});
     facts.place_name.push_back(
         {place, interner.intern("compound literal")});
@@ -2593,8 +2664,11 @@ Sym FactExtractorVisitor::compoundPlace(const clang::CompoundLiteralExpr *lit) {
     emitInitializer(place, lit->getType(), lit->getInitializer(), points.start,
                     lit->isFileScope());
     if (!lit->isFileScope()) {
-        automatic_compounds.insert(place);
-        scope_literals[scopeSym(normalizeScope(lit))].push_back(place);
+        const clang::Stmt *scope = normalizeScope(lit);
+        scope_literals[scopeSym(scope)].push_back(place);
+        if (current_block != nullptr && inSecondaryBody(lit, scope)) {
+            compound_blocks[place] = current_block;
+        }
     }
     return place;
 }
@@ -2609,6 +2683,17 @@ Sym FactExtractorVisitor::temporaryPlace(clang::QualType type,
     place_types[place] = type;
     recordLoc(place, expr->getSourceRange());
     pending_temps.push_back(place);
+    return place;
+}
+
+Sym FactExtractorVisitor::temporaryForExpr(const clang::Expr *expr) {
+    if (const auto found = temporary_places.find(expr);
+        found != temporary_places.end()) {
+        return found->second;
+    }
+    const Sym place = temporaryPlace(expr->getType(), expr);
+    temporary_places[expr] = place;
+    materializeFields(place, expr->getType());
     return place;
 }
 
@@ -3438,6 +3523,14 @@ Sym FactExtractorVisitor::placeOfExpr(const clang::Expr *expr) {
     }
     if (const auto *member = clang::dyn_cast<clang::MemberExpr>(e)) {
         Sym base = placeOfExpr(member->getBase());
+        if (base < 0 && !member->isArrow()) {
+            const clang::Expr *base_expr =
+                member->getBase()->IgnoreParenImpCasts();
+            if (!base_expr->isLValue() &&
+                typeContainsArrayMember(base_expr->getType())) {
+                base = temporaryForExpr(base_expr);
+            }
+        }
         if (base < 0) {
             return -1;
         }
@@ -3877,6 +3970,23 @@ void FactExtractorVisitor::fail(const Stmt *stmt, std::string_view reason) {
     fail(stmt == nullptr ? -1 : mintPoints(stmt).mid, reason);
 }
 
+void FactExtractorVisitor::contractFailure(const PendingAnnotation &entry,
+                                           std::string_view name) {
+    const std::string text =
+        name.empty() && entry.fn != nullptr ? entry.fn->getNameAsString()
+                                            : std::string(name);
+    facts.invalid_lifetime_bound.push_back(
+        {entry.point, interner.intern(text)});
+}
+
+void FactExtractorVisitor::effectFailure(const PendingAnnotation &entry,
+                                         std::string_view name) {
+    const std::string text =
+        name.empty() && entry.fn != nullptr ? entry.fn->getNameAsString()
+                                            : std::string(name);
+    facts.invalid_effect.push_back({entry.point, interner.intern(text)});
+}
+
 namespace {
 
 std::string sourceText(clang::ASTContext &context, const clang::Expr *expr) {
@@ -4005,9 +4115,6 @@ Sym FactExtractorVisitor::decodeExpr(const clang::Expr *expr,
                 if (place >= 0) {
                     value = freshValue("address");
                     facts.value_addr.push_back({value, place, points.start});
-                    if (automatic_compounds.count(place) != 0) {
-                        facts.value_compound.push_back({value, place});
-                    }
                 } else {
                     value = unknownValue(points.mid);
                 }
@@ -4226,23 +4333,10 @@ Sym FactExtractorVisitor::decodeExpr(const clang::Expr *expr,
         linkChild(sub, points.start);
         switch (cast->getCastKind()) {
         case clang::CK_ArrayToPointerDecay: {
-            const clang::Expr *stripped_sub = sub->IgnoreParenImpCasts();
-            if (const auto *member =
-                    clang::dyn_cast<clang::MemberExpr>(stripped_sub)) {
-                const clang::Expr *base =
-                    member->getBase()->IgnoreParenImpCasts();
-                if (!base->isLValue() &&
-                    typeContainsArrayMember(base->getType())) {
-                    fail(points.mid, "temporary array member decay");
-                }
-            }
             const Sym place = placeOfExpr(sub);
             value = freshValue("decay");
             if (place >= 0) {
                 facts.value_decay.push_back({value, place, points.start});
-                if (automatic_compounds.count(place) != 0) {
-                    facts.value_compound.push_back({value, place});
-                }
             }
             break;
         }
@@ -4360,9 +4454,6 @@ Sym FactExtractorVisitor::decodeExpr(const clang::Expr *expr,
         const Sym place = compoundPlace(literal);
         value = freshValue("address");
         facts.value_addr.push_back({value, place, points.start});
-        if (!literal->isFileScope()) {
-            facts.value_compound.push_back({value, place});
-        }
     } else if (const auto *string = clang::dyn_cast<clang::StringLiteral>(e)) {
         const Sym place = stringPlace(string);
         value = freshValue("string");
@@ -4431,7 +4522,7 @@ Sym FactExtractorVisitor::decodeExpr(const clang::Expr *expr,
     emitValueType(value, expr->getType());
     if (expr->getType()->isRecordType() && !expr->isLValue() &&
         typeContainsArrayMember(expr->getType())) {
-        const Sym temporary = temporaryPlace(expr->getType(), expr);
+        const Sym temporary = temporaryForExpr(expr);
         facts.value_temp.push_back({value, temporary});
     }
     if (expr == e && clang::isa<clang::CallExpr>(e) &&
@@ -4511,8 +4602,8 @@ void FactExtractorVisitor::collectAnnotations(const clang::Decl *decl,
             } else if (text.starts_with("bc_lifetime_bound(")) {
                 if (fn == nullptr || !clang::isa<clang::ParmVarDecl>(decl)) {
                     if (!system) {
-                        fail(point,
-                             "lifetime bound on a non-parameter " + text);
+                        facts.invalid_lifetime_bound.push_back(
+                            {point, interner.intern(text)});
                     }
                 } else {
                     pending.push_back({decl, entity, fn, point, text});
@@ -4554,9 +4645,19 @@ void FactExtractorVisitor::collectAnnotations(const clang::Decl *decl,
 
 void FactExtractorVisitor::checkAttributes(const clang::Decl *decl, Sym entity,
                                            const clang::Attr *attr, Sym point) {
-    (void)decl;
     (void)entity;
     switch (attr->getKind()) {
+    case clang::attr::Constructor:
+    case clang::attr::Destructor:
+    case clang::attr::InitPriority: {
+        const auto *named = clang::dyn_cast_or_null<clang::NamedDecl>(decl);
+        const std::string name =
+            named == nullptr ? std::string("function")
+                             : named->getNameAsString();
+        facts.banned_declaration.push_back(
+            {point, interner.intern(name)});
+        return;
+    }
     case clang::attr::Annotate:
     case clang::attr::AnnotateType:
     case clang::attr::Deprecated:
@@ -4596,16 +4697,16 @@ void FactExtractorVisitor::checkAttributes(const clang::Decl *decl, Sym entity,
 void FactExtractorVisitor::parseLifetimeBound(const PendingAnnotation &entry) {
     std::string inner;
     if (!parseWrapped(entry.text, "bc_lifetime_bound", inner)) {
-        fail(entry.point, "malformed lifetime bound");
+        contractFailure(entry, {});
         return;
     }
     const auto *param = clang::dyn_cast<clang::ParmVarDecl>(entry.decl);
     if (param == nullptr) {
-        fail(entry.point, "lifetime bound on a non-parameter");
+        contractFailure(entry, {});
         return;
     }
     if (!param->getOriginalType()->isPointerType()) {
-        fail(entry.point, "lifetime bound on a non-pointer parameter");
+        contractFailure(entry, {});
         return;
     }
     const Sym level0 = interner.intern("level:0");
@@ -4620,22 +4721,20 @@ void FactExtractorVisitor::parseLifetimeBound(const PendingAnnotation &entry) {
         }
     }
     if (source_role == owner_role_sym) {
-        fail(entry.point, "lifetime bound on an owner parameter");
+        contractFailure(entry, {});
         return;
     }
     const Sym fn = functionSym(entry.fn);
     const Sym source = argIndexSym(interner, param->getFunctionScopeIndex());
     for (const std::string &target : splitTopLevel(inner, ',')) {
         if (target.empty()) {
-            fail(entry.point, "empty lifetime bound target");
+            contractFailure(entry, {});
             continue;
         }
         const std::string name = trim(target);
         if (name == "return") {
             if (!typeHasPointer(entry.fn->getReturnType())) {
-                fail(entry.point,
-                     "lifetime bound return target on a result without a "
-                     "pointer");
+                contractFailure(entry, name);
                 continue;
             }
         } else if (!name.empty() && name.front() != '@') {
@@ -4648,8 +4747,7 @@ void FactExtractorVisitor::parseLifetimeBound(const PendingAnnotation &entry) {
             }
             if (target_param != nullptr) {
                 if (target_param == param) {
-                    fail(entry.point,
-                         "lifetime bound targets its own parameter");
+                    contractFailure(entry, name);
                     continue;
                 }
                 const Sym target_place = placeForVar(target_param);
@@ -4662,14 +4760,11 @@ void FactExtractorVisitor::parseLifetimeBound(const PendingAnnotation &entry) {
                     }
                 }
                 if (target_role != mut_borrow_role_sym) {
-                    fail(entry.point,
-                         "lifetime bound target is not a mutable borrow "
-                         "parameter");
+                    contractFailure(entry, name);
                     continue;
                 }
                 if (pointerDepth(target_param->getOriginalType()) > 2) {
-                    fail(entry.point,
-                         "lifetime bound target has several pointer levels");
+                    contractFailure(entry, name);
                     continue;
                 }
             }
@@ -4684,7 +4779,7 @@ void FactExtractorVisitor::parseLifetimeBound(const PendingAnnotation &entry) {
 void FactExtractorVisitor::parseGlobals(const PendingAnnotation &entry) {
     std::string inner;
     if (!parseWrapped(entry.text, "bc_globals", inner)) {
-        fail(entry.point, "malformed globals annotation");
+        effectFailure(entry, {});
         return;
     }
     const Sym fn = functionSym(entry.fn);
@@ -4692,46 +4787,46 @@ void FactExtractorVisitor::parseGlobals(const PendingAnnotation &entry) {
         std::string kind;
         std::string path;
         if (!parseItem(item, kind, path)) {
-            fail(entry.point, "malformed globals item " + item);
+            effectFailure(entry, item);
             continue;
         }
         if (kind != "reads" && kind != "writes" && kind != "drops" &&
             kind != "returns") {
-            fail(entry.point, "unknown globals effect " + kind);
+            effectFailure(entry, kind);
             continue;
         }
         clang::QualType resolved_type;
         const Sym place = resolveGlobalPath(entry, path, &resolved_type);
-        if (place >= 0) {
-            facts.fn_global_effect.push_back(
-                {fn, interner.intern(kind), place});
-            facts.fn_decl_global_effect.push_back(
-                {fn, entry.point, interner.intern(kind), place});
-            const std::string trimmed = trim(path);
-            if (!trimmed.empty() && trimmed.front() == '@') {
-                facts.global_var.push_back({place});
-                facts.place_name.push_back(
-                    {place, interner.intern(trimmed.substr(1))});
+        if (place < 0) {
+            continue;
+        }
+        const std::string trimmed = trim(path);
+        if (kind == "drops" && !resolved_type.isNull() &&
+            !typeHasPointer(resolved_type)) {
+            effectFailure(entry, trimmed);
+            continue;
+        }
+        facts.fn_global_effect.push_back({fn, interner.intern(kind), place});
+        facts.fn_decl_global_effect.push_back(
+            {fn, entry.point, interner.intern(kind), place});
+        if (!trimmed.empty() && trimmed.front() == '@') {
+            facts.global_var.push_back({place});
+            facts.place_name.push_back(
+                {place, interner.intern(trimmed.substr(1))});
+        }
+        if (trimmed.find("->") != std::string::npos) {
+            std::size_t end = 0;
+            while (end < trimmed.size() &&
+                   (std::isalnum(static_cast<unsigned char>(trimmed[end])) !=
+                        0 ||
+                    trimmed[end] == '_' ||
+                    static_cast<unsigned char>(trimmed[end]) >= 0x80)) {
+                ++end;
             }
-            if (kind == "drops" && !resolved_type.isNull() &&
-                !typeHasPointer(resolved_type)) {
-                fail(entry.point, "drops requires an owner-bearing target");
-            }
-            if (trimmed.find("->") != std::string::npos) {
-                std::size_t end = 0;
-                while (end < trimmed.size() &&
-                       (std::isalnum(
-                            static_cast<unsigned char>(trimmed[end])) != 0 ||
-                        trimmed[end] == '_' ||
-                        static_cast<unsigned char>(trimmed[end]) >= 0x80)) {
-                    ++end;
-                }
-                const Sym root =
-                    resolveGlobalPath(entry, trimmed.substr(0, end));
-                if (root >= 0) {
-                    facts.fn_global_effect.push_back(
-                        {fn, interner.intern("reads"), root});
-                }
+            const Sym root = resolveGlobalPath(entry, trimmed.substr(0, end));
+            if (root >= 0) {
+                facts.fn_global_effect.push_back(
+                    {fn, interner.intern("reads"), root});
             }
         }
     }
@@ -4859,7 +4954,7 @@ Sym FactExtractorVisitor::resolveTarget(const PendingAnnotation &entry,
         return interner.intern("pseudo:" + name.substr(1));
     }
     if (name.empty() || name.front() == '@') {
-        fail(entry.point, "unsupported lifetime bound target " + name);
+        contractFailure(entry, name);
         return -1;
     }
     for (unsigned i = 0; i < entry.fn->getNumParams(); ++i) {
@@ -4879,7 +4974,7 @@ Sym FactExtractorVisitor::resolveTarget(const PendingAnnotation &entry,
         found != global_names.end()) {
         return found->second.place;
     }
-    fail(entry.point, "unresolved lifetime bound target " + name);
+    contractFailure(entry, name);
     return -1;
 }
 
@@ -4922,7 +5017,7 @@ Sym FactExtractorVisitor::resolveGlobalPath(const PendingAnnotation &entry,
             ++end;
         }
         if (end == 1 || end != text.size()) {
-            fail(entry.point, "malformed pseudo-global " + text);
+            effectFailure(entry, text);
             return -1;
         }
         return interner.intern("pseudo:" + text.substr(1));
@@ -4933,7 +5028,7 @@ Sym FactExtractorVisitor::resolveGlobalPath(const PendingAnnotation &entry,
         ++cursor;
     }
     if (cursor == 0) {
-        fail(entry.point, "malformed global path " + text);
+        effectFailure(entry, text);
         return -1;
     }
     const std::string root = text.substr(0, cursor);
@@ -4956,7 +5051,7 @@ Sym FactExtractorVisitor::resolveGlobalPath(const PendingAnnotation &entry,
         }
     }
     if (!found) {
-        fail(entry.point, "unknown global " + root);
+        effectFailure(entry, root);
         return -1;
     }
     Sym place = info.place;
@@ -4970,20 +5065,20 @@ Sym FactExtractorVisitor::resolveGlobalPath(const PendingAnnotation &entry,
                 ++cursor;
             }
             if (begin == cursor) {
-                fail(entry.point, "missing member in " + text);
+                effectFailure(entry, text);
                 return -1;
             }
             const std::string member = text.substr(begin, cursor - begin);
             const clang::QualType canonical = type.getCanonicalType();
             const auto *record = canonical->getAs<clang::RecordType>();
             if (record == nullptr) {
-                fail(entry.point, "member on a non-record in " + text);
+                effectFailure(entry, text);
                 return -1;
             }
             const clang::NamedDecl *member_decl =
                 findMember(record->getDecl()->getDefinition(), member);
             if (member_decl == nullptr) {
-                fail(entry.point, "unknown member " + member);
+                effectFailure(entry, member);
                 return -1;
             }
             if (const auto *indirect =
@@ -4996,7 +5091,7 @@ Sym FactExtractorVisitor::resolveGlobalPath(const PendingAnnotation &entry,
                 type = field->getType();
             }
             if (place < 0) {
-                fail(entry.point, "unknown member " + member);
+                effectFailure(entry, member);
                 return -1;
             }
             continue;
@@ -5006,7 +5101,7 @@ Sym FactExtractorVisitor::resolveGlobalPath(const PendingAnnotation &entry,
             cursor += 2;
             const clang::QualType canonical = type.getCanonicalType();
             if (!canonical->isPointerType()) {
-                fail(entry.point, "arrow on a non-pointer in " + text);
+                effectFailure(entry, text);
                 return -1;
             }
             type = canonical->getPointeeType();
@@ -5017,20 +5112,20 @@ Sym FactExtractorVisitor::resolveGlobalPath(const PendingAnnotation &entry,
                 ++cursor;
             }
             if (begin == cursor) {
-                fail(entry.point, "missing member in " + text);
+                effectFailure(entry, text);
                 return -1;
             }
             const std::string member = text.substr(begin, cursor - begin);
             const auto *record =
                 type.getCanonicalType()->getAs<clang::RecordType>();
             if (record == nullptr) {
-                fail(entry.point, "arrow to a non-record in " + text);
+                effectFailure(entry, text);
                 return -1;
             }
             const clang::NamedDecl *member_decl =
                 findMember(record->getDecl()->getDefinition(), member);
             if (member_decl == nullptr) {
-                fail(entry.point, "unknown member " + member);
+                effectFailure(entry, member);
                 return -1;
             }
             if (const auto *indirect =
@@ -5043,7 +5138,7 @@ Sym FactExtractorVisitor::resolveGlobalPath(const PendingAnnotation &entry,
                 type = field->getType();
             }
             if (place < 0) {
-                fail(entry.point, "unknown member " + member);
+                effectFailure(entry, member);
                 return -1;
             }
             continue;
@@ -5051,7 +5146,7 @@ Sym FactExtractorVisitor::resolveGlobalPath(const PendingAnnotation &entry,
         if (text[cursor] == '[') {
             const std::size_t close = text.find(']', cursor + 1);
             if (close == std::string::npos) {
-                fail(entry.point, "unterminated index in " + text);
+                effectFailure(entry, text);
                 return -1;
             }
             const std::string index_text =
@@ -5069,15 +5164,14 @@ Sym FactExtractorVisitor::resolveGlobalPath(const PendingAnnotation &entry,
                         }
                     }
                     if (!digits) {
-                        fail(entry.point,
-                             "dynamic index requires [*] in " + text);
+                        effectFailure(entry, text);
                         return -1;
                     }
                     if (const auto *fixed =
                             clang::dyn_cast<clang::ConstantArrayType>(array)) {
                         const std::uint64_t value = std::stoull(index_text);
                         if (value >= fixed->getSize().getZExtValue()) {
-                            fail(entry.point, "index out of bounds in " + text);
+                            effectFailure(entry, text);
                             return -1;
                         }
                     }
@@ -5092,13 +5186,12 @@ Sym FactExtractorVisitor::resolveGlobalPath(const PendingAnnotation &entry,
                         }
                     }
                     if (!digits) {
-                        fail(entry.point,
-                             "dynamic index requires [*] in " + text);
+                        effectFailure(entry, text);
                         return -1;
                     }
                 }
             } else {
-                fail(entry.point, "index on a non-array in " + text);
+                effectFailure(entry, text);
                 return -1;
             }
             place = indexPlace(place, index_text, element);
@@ -5106,7 +5199,7 @@ Sym FactExtractorVisitor::resolveGlobalPath(const PendingAnnotation &entry,
             cursor = close + 1;
             continue;
         }
-        fail(entry.point, "malformed global path " + text);
+        effectFailure(entry, text);
         return -1;
     }
     if (out_type != nullptr) {
