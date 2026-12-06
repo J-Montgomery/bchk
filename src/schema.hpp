@@ -40,7 +40,10 @@
     X(fn_retain, 2)                                                            \
     X(knr_promoted, 2)                                                         \
     X(fn_lifetime_bound, 3)                                                    \
+    X(invalid_lifetime_bound, 2)                                               \
     X(fn_global_effect, 3)                                                     \
+    X(invalid_effect, 2)                                                       \
+    X(banned_declaration, 2)                                                   \
     X(fn_decl_global_effect, 4)                                                \
     X(fn_destroy, 1)                                                           \
     X(fn_enters, 1)                                                            \
@@ -83,7 +86,6 @@
     X(value_unknown, 2)                                                        \
     X(value_fn, 2)                                                             \
     X(value_sizeof, 2)                                                         \
-    X(value_compound, 2)                                                       \
     X(place_type, 2)                                                           \
     X(place_storage, 2)                                                        \
     X(place_name, 2)                                                           \
@@ -230,7 +232,6 @@
     X(shared_value, 1)                                                         \
     X(mutable_value, 1)                                                        \
     X(interior_value, 1)                                                       \
-    X(compound_escape, 1)                                                      \
     X(reaches_exit, 1)                                                         \
     X(noreturn_edge, 2)                                                        \
     X(fall_through, 1)                                                         \

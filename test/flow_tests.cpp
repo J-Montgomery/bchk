@@ -915,7 +915,7 @@ TEST(FlowAssume, AssumeInitSuppliesValidState) {
 
 TEST(FlowCompound, EscapingCompoundLiteralIsRejected) {
     expectRejected("int *BORROW f(void) { return (int[]){1, 2, 3}; }",
-                   "err_unsupported");
+                   "err_dangling_ret");
 }
 
 TEST(FlowCompound, CompoundLiteralStoredInSlotIsRejected) {
@@ -924,7 +924,7 @@ TEST(FlowCompound, CompoundLiteralStoredInSlotIsRejected) {
                    "  if (c) p = (int[]){1, 2};"
                    "  return *p;"
                    "}",
-                   "err_unsupported");
+                   "err_uaf");
 }
 
 TEST(FlowCompound, ImmediateCompoundLiteralReadIsAccepted) {
@@ -1003,7 +1003,7 @@ TEST(FlowTemporary, ArrayMemberDecayIsRejected) {
     expectRejected("struct S { int a[2]; };"
                    "struct S mk(void);"
                    "int f(void) { int *BORROW p = mk().a; return *p; }",
-                   "err_extract");
+                   "err_uaf");
 }
 
 TEST(FlowCast, UnrelatedPointerCastIsRejected) {
