@@ -1278,7 +1278,7 @@ void buildErrorRules(Database &db, Interner &interner) {
     // Pointer arithmetic on an array element loses its exact index. Raise
     // the origin to the containing array so derived loans overlap siblings.
     DL_RULE(db.query, (Value, Left, Right, Type, Kind, Origin, Array,
-                      ArrayType),
+                      ArrayType, ArrayKind),
             db.value_array_origin(Value, Array) <=
                 db.value_arith(Value, Left, Right),
                 db.value_type(Value, Type),
@@ -1287,7 +1287,8 @@ void buildErrorRules(Database &db, Interner &interner) {
                 db.value_origin_of(Value, Origin),
                 db.indexed_path(Origin, Array),
                 db.place_type(Array, ArrayType),
-                db.type_kind(ArrayType, array_kind));
+                db.type_kind(ArrayType, ArrayKind),
+                ArrayKind == array_kind);
     DL_RULE(db.query, (Value, Source, Kind, Type, Origin),
             db.value_origin_of(Value, Origin) <=
                 db.value_cast(Value, Source, Kind, Type),
@@ -2203,11 +2204,13 @@ void buildErrorRules(Database &db, Interner &interner) {
                 db.fn_call(Call, Fn, Start), db.value_point(Call, Mid),
             db.fn_invoke(Fn, Index), db.call_arg(Call, Index, Value),
             db.fn_value(Value, Callee), db.effective_write(Callee, Place));
-    DL_RULE(db.query, (Fn, Index, Place, Type, Pointee),
+    DL_RULE(db.query, (Fn, Index, Place, Type, Kind, Pointee, Level, Role),
             db.out_param(Fn, Index, Place) <=
                 db.fn_param(Fn, Index, Place),
-                db.role_resolved(Place, level0, mut_borrow_role),
-                db.place_type(Place, Type), db.type_kind(Type, pointer_kind),
+                db.role_resolved(Place, Level, Role), Level == level0,
+                Role == mut_borrow_role,
+                db.place_type(Place, Type), db.type_kind(Type, Kind),
+                Kind == pointer_kind,
                 db.type_pointee(Type, Pointee),
                 db.contains_pointer(Pointee), db.fn_defined(Fn));
     DL_RULE(db.query, (Fn, Index, Point, Place, Deref, Value),
@@ -2231,12 +2234,13 @@ void buildErrorRules(Database &db, Interner &interner) {
                 db.event_load(Point, Deref, Value));
     DL_RULE(db.query, (Fn, Index, Point),
             db.inferred_may_init(Fn, Index) <= db.out_store(Fn, Index, Point));
-    DL_RULE(db.query, (Fn, Index, Exit, Place),
-            db.inferred_init(Fn, Index, init_live_state) <=
+    DL_RULE(db.query, (Fn, Index, Exit, Place, State),
+            db.inferred_init(Fn, Index, State) <=
                 db.fn_exit(Fn, Exit), db.out_param(Fn, Index, Place),
                 db.inferred_may_init(Fn, Index),
                 !db.out_read_before_write(Fn, Index),
-                !db.out_may_uninit(Exit, Fn, Index));
+                !db.out_may_uninit(Exit, Fn, Index),
+                df::datalog::Const({init_live_state})(State));
     DL_RULE(db.query, (Fn, Index, Place),
             db.inferred_out(Fn, Index) <=
                 db.out_param(Fn, Index, Place),
