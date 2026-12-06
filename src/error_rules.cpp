@@ -1101,6 +1101,19 @@ void buildErrorRules(Database &db, Interner &interner) {
                 db.assign_value(Result, Point, Place, Value),
             db.mutable_consumer(Result, Other), db.mut_borrow_place(Place),
             Point != Other);
+    DL_RULE(db.query, (Point, Slot, Place, Value, Load),
+            db.move_source(Point, Slot) <=
+                db.event_bind(Point, Place, Value), db.borrow_place(Place),
+                db.event_load(Load, Slot, Value), db.mut_borrow_place(Slot));
+    DL_RULE(db.query, (Point, Slot, Place, Value, Load),
+            db.move_source(Point, Slot) <=
+                db.event_store(Point, Place, Value), db.borrow_place(Place),
+                db.event_load(Load, Slot, Value), db.mut_borrow_place(Slot));
+    DL_RULE(db.query, (Point, Slot, Result, Place, Value, Load),
+            db.move_source(Point, Slot) <=
+                db.assign_value(Result, Point, Place, Value),
+                db.borrow_place(Place),
+                db.event_load(Load, Slot, Value), db.mut_borrow_place(Slot));
     DL_RULE(db.query, (Call, Index, ArgPlace, FieldPlace, Type, Kind, Point),
             db.move_source(Point, FieldPlace) <=
                 db.call_arg_nonaddress(Call, Index),
