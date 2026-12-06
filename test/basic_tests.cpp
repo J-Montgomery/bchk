@@ -2932,7 +2932,7 @@ TEST(Catalog, Ret013VoidOwnerPointerBearingViewIsRejected) {
 TEST(Catalog, Ret016OwnerTakenOutOfOutParameterIsRejected) {
     expectRejected("int *OWNER take(int *OWNER *MUT_BORROW slot) {"
                    " return *slot; }",
-                   "err_mut_conflict");
+                   "err_borrow_moved");
 }
 
 TEST(Catalog, Ret017BorrowOutParameter) {
