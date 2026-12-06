@@ -4,7 +4,6 @@
 #include <array>
 #include <filesystem>
 #include <fstream>
-#include <initializer_list>
 #include <map>
 #include <string>
 #include <string_view>
@@ -78,46 +77,6 @@ Report analyzeWithSystemSummaries(const std::string &source,
 }
 
 [[maybe_unused]] Report
-expectRejected(const Report &report, const std::string &source,
-               std::initializer_list<std::string_view> relations) {
-    EXPECT_FALSE(report.verified) << "  code: " << source;
-    std::vector<std::string> missing;
-    for (std::string_view relation : relations) {
-        if (!relationPresent(report, std::string(relation))) {
-            missing.emplace_back(relation);
-        }
-    }
-    if (!missing.empty()) {
-        std::string expected;
-        for (std::string_view relation : relations) {
-            if (!expected.empty()) {
-                expected += ", ";
-            }
-            expected += relation;
-        }
-        std::string actual_errors;
-        if (report.errors.empty()) {
-            actual_errors = "    (no errors reported)\n";
-        } else {
-            for (const auto &err : report.errors) {
-                actual_errors += "    - " + err.relation + "\n";
-            }
-        }
-        std::string missing_list;
-        for (const std::string &relation : missing) {
-            missing_list += (missing_list.empty() ? "" : ", ") + relation;
-        }
-        ADD_FAILURE() << "Expected relations {" << expected
-                      << "} to all be present; missing: " << missing_list
-                      << ".\n"
-                      << "  code: " << source << "\n"
-                      << "  Actual errors produced:\n"
-                      << actual_errors;
-    }
-    return report;
-}
-
-[[maybe_unused]] Report
 expectSafe(const std::string &source,
            const std::string &include = default_include_str,
            bool use_system_summaries = false) {
@@ -135,17 +94,6 @@ expectRejected(const std::string &source, const std::string &relation,
                               ? analyzeWithSystemSummaries(source, include)
                               : analyzeSrcString(include + source, args),
                           source, relation);
-}
-
-[[maybe_unused]] Report
-expectRejected(const std::string &source,
-               std::initializer_list<std::string_view> relations,
-               const std::string &include = default_include_str,
-               bool use_system_summaries = false) {
-    return expectRejected(use_system_summaries
-                              ? analyzeWithSystemSummaries(source, include)
-                              : analyzeSrcString(include + source, args),
-                          source, relations);
 }
 
 [[maybe_unused]] Report
@@ -188,15 +136,20 @@ analyzeWithSummary(const std::string &source, const std::string &summary,
 constexpr std::array<std::string_view, BCHK_TEST_SYSTEM_SUMMARIES_COUNT>
     system_summaries{BCHK_TEST_SYSTEM_SUMMARIES};
 
-[[maybe_unused]] Report
-analyzeWithSystemSummaries(const std::string &source,
-                           const std::string &include = default_include_str) {
+std::vector<std::string> systemSummaryPaths() {
     std::vector<std::string> paths;
     paths.reserve(system_summaries.size());
     for (std::string_view summary : system_summaries) {
         paths.emplace_back(summary);
     }
-    return analyzeSrcString(include + source, args, paths, "system");
+    return paths;
+}
+
+[[maybe_unused]] Report
+analyzeWithSystemSummaries(const std::string &source,
+                           const std::string &include = default_include_str) {
+    return analyzeSrcString(include + source, args, systemSummaryPaths(),
+                            "system");
 }
 
 [[maybe_unused]] BatchReport analyzeBatch(std::vector<TestCase> testcases) {
@@ -220,7 +173,7 @@ analyzeWithSystemSummaries(const std::string &source,
         line_case_map[start_line] = i;
     }
 
-    out.report = analyzeSrcString(src, args);
+    out.report = analyzeSrcString(src, args, systemSummaryPaths(), "system");
 
     for (const Error &err : out.report.errors) {
         size_t err_line = err.loc.begin_line;

@@ -591,7 +591,7 @@ TEST(GlobalEffects, DroppedGlobalInvalidatesReturnedLoan) {
                    "GLOBALS(drops(g_buf)) void reset(void);"
                    "void f(void) { int *BORROW b = cur(); reset();"
                    " int v = *b; (void)v; }",
-                   "err_mut_conflict");
+                   "err_uaf");
 }
 
 TEST(GlobalEffects, EffectConflictsWithAliasedArgument) {
@@ -696,7 +696,7 @@ TEST(Inference, ReturnedGlobalLoansAreInferred) {
                    "GLOBALS(drops(counter)) void reset(void);"
                    "void f(void) { int *BORROW b = cur(); reset();"
                    " int v = *b; (void)v; }",
-                   "err_mut_conflict");
+                   "err_uaf");
 }
 
 TEST(Inference, DeclaredReturnMustCoverInferred) {
@@ -3117,7 +3117,7 @@ TEST(Catalog, Glob027MemberDropInvalidatesLoan) {
                    "void f(void) { g_state.buf = malloc(16);"
                    " int *BORROW b = g_state.buf; reset();"
                    " int w = *b; (void)w; }",
-                   "err_mut_conflict");
+                   "err_uaf");
     expectSafe("void free(void *OWNER p);"
                "struct State { int *OWNER buf; int n; } g_state;"
                "GLOBALS(drops(g_state.buf)) void reset(void)"

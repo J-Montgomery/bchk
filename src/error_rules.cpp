@@ -870,6 +870,30 @@ void buildErrorRules(Database &db, Interner &interner) {
     DL_RULE(db.query, (Point, Slot),
             db.dangling_after(Point, Slot) <= db.dangling_before(Point, Slot),
             !db.strong_at(Point, Slot));
+    // A drop ends loans on the old pointee. Later uses are UAF, not
+    // conflicts at the call.
+    DL_RULE(db.query, (Call, Fn, Start, Mid, Place, Value, Origin, Slot),
+            db.dangling_after(Mid, Slot) <=
+                db.fn_call(Call, Fn, Start), db.value_point(Call, Mid),
+            db.effective_drop(Fn, Place),
+            db.slot_holds(Start, Place, Value),
+            db.value_origin_of(Value, Origin),
+            db.shared_loan(Mid, Slot, Origin));
+    DL_RULE(db.query, (Call, Fn, Start, Mid, Place, Value, Origin, Slot),
+            db.dangling_after(Mid, Slot) <=
+                db.fn_call(Call, Fn, Start), db.value_point(Call, Mid),
+            db.effective_drop(Fn, Place),
+            db.slot_holds(Start, Place, Value),
+            db.value_origin_of(Value, Origin),
+            db.mutable_loan(Mid, Slot, Origin));
+    DL_RULE(db.query, (Call, Fn, Start, Mid, Place, Slot),
+            db.dangling_after(Mid, Slot) <=
+                db.fn_call(Call, Fn, Start), db.value_point(Call, Mid),
+            db.effective_drop(Fn, Place), db.shared_loan(Mid, Slot, Place));
+    DL_RULE(db.query, (Call, Fn, Start, Mid, Place, Slot),
+            db.dangling_after(Mid, Slot) <=
+                db.fn_call(Call, Fn, Start), db.value_point(Call, Mid),
+            db.effective_drop(Fn, Place), db.mutable_loan(Mid, Slot, Place));
 
     DL_RULE(db.query, (Fn, Entry, Place),
             db.live_after(Entry, Place) <= db.fn_entry(Fn, Entry),
@@ -2087,11 +2111,8 @@ void buildErrorRules(Database &db, Interner &interner) {
     DL_RULE(db.query, (Call, Fn, Start, Mid, Place),
             db.call_exclusive(Mid, Place) <=
                 db.fn_call(Call, Fn, Start), db.value_point(Call, Mid),
-            db.effective_write(Fn, Place));
-    DL_RULE(db.query, (Call, Fn, Start, Mid, Place),
-            db.call_exclusive(Mid, Place) <=
-                db.fn_call(Call, Fn, Start), db.value_point(Call, Mid),
-            db.effective_drop(Fn, Place));
+            db.effective_write(Fn, Place),
+            !db.effective_drop(Fn, Place));
     DL_RULE(db.query, (Call, Fn, Start, Mid, Place),
             db.call_return(Mid, Place) <=
                 db.fn_call(Call, Fn, Start), db.value_point(Call, Mid),

@@ -880,7 +880,7 @@ TEST(DocEdgeCases, BC_GLOB_003_DropEffectInvalidatesLoans) {
                    "GLOBALS(drops(g_buf)) void reset(void);"
                    "void f(void) { int *BORROW b = cur(); reset();"
                    " int v = *b; (void)v; }",
-                   "err_mut_conflict", doc_include_str, true);
+                   "err_uaf", doc_include_str, true);
 }
 
 TEST(DocEdgeCases, BC_GLOB_004_ReturnedGlobalLoanInvalidation) {
@@ -890,7 +890,7 @@ TEST(DocEdgeCases, BC_GLOB_004_ReturnedGlobalLoanInvalidation) {
                    "GLOBALS(drops(g_buf)) void reset(void);"
                    "void f(void) { int *BORROW b = cur(); reset();"
                    " int v = *b; (void)v; }",
-                   "err_mut_conflict", doc_include_str, true);
+                   "err_uaf", doc_include_str, true);
 }
 
 TEST(DocEdgeCases, BC_GLOB_008_EffectUsedButNotDeclared) {
@@ -1905,32 +1905,41 @@ GLOBALS(reads(g_state.p.x)) void e(void);
 }
 
 TEST(DocEdgeCases, BC_GLOB_027_Dropeffectonamember) {
-    expectSafe(R"src(struct State { int *OWNER buf; int n; } g_state;
-GLOBALS(drops(g_state.buf)) void reset(void) { free(g_state.buf); g_state.buf = NULL; }
-void f(void) {
-    g_state.buf = malloc(sizeof *g_state.buf);
-    int *BORROW b = g_state.buf;
-    int *BORROW pn = &g_state.n;
+    expectCases({
+        {R"src(#include <stdlib.h>
+struct State@ { int *OWNER buf; int n; } g_state@;
+GLOBALS(drops(g_state@.buf)) void reset@(void) {
+    free(g_state@.buf);
+    g_state@.buf = NULL;
+}
+void f@(void) {
+    g_state@.buf = malloc(sizeof *g_state@.buf);
+    int *BORROW b = g_state@.buf;
+    int *BORROW pn = &g_state@.n;
     if (b) { }
-    reset();
+    reset@();
     int v = *pn;
     (void)v;
 }
-)src", doc_include_str, true);
-
-    expectRejected(R"src(struct State { int *OWNER buf; int n; } g_state;
-GLOBALS(drops(g_state.buf)) void reset(void) { free(g_state.buf); g_state.buf = NULL; }
-void f(void) {
-    g_state.buf = malloc(sizeof *g_state.buf);
-    int *BORROW b = g_state.buf;
-    int *BORROW pn = &g_state.n;
+)src", {}},
+        {R"src(#include <stdlib.h>
+struct State@ { int *OWNER buf; int n; } g_state@;
+GLOBALS(drops(g_state@.buf)) void reset@(void) {
+    free(g_state@.buf);
+    g_state@.buf = NULL;
+}
+void f@(void) {
+    g_state@.buf = malloc(sizeof *g_state@.buf);
+    int *BORROW b = g_state@.buf;
+    int *BORROW pn = &g_state@.n;
     if (b) { }
-    reset();
+    reset@();
     int v = *pn;
     int w = *b;
     (void)v; (void)w;
 }
-)src", {"err_uaf"}, doc_include_str, true);
+)src", {"err_uaf", "err_uaf"}},
+    });
 }
 
 TEST(DocEdgeCases, BC_GLOB_028_Returnedmemberloan) {
