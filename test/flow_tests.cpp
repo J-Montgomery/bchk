@@ -477,6 +477,13 @@ TEST(FlowSequencing, SequencePointHidesConflict) {
                "}");
 }
 
+TEST(FlowSequencing, CommaWithBinaryRhsIsAccepted) {
+    expectSafe("void f(void) {"
+               "  int nv = 0;"
+               "  if ((nv = 1, nv > 0)) { nv = 0; }"
+               "}");
+}
+
 TEST(FlowAggregate, CopyMovesOwnerSubobjects) {
     expectRejected("struct S { int *OWNER p; int *BORROW q; int n; };"
                    "void f(void) {"

@@ -4221,9 +4221,6 @@ Sym FactExtractorVisitor::decodeExpr(const clang::Expr *expr,
             valueOfExpr(binary->getLHS());
             scanDiscardedValue(binary->getLHS(), points.mid);
             value = valueOfExpr(binary->getRHS());
-            emitOperand(value, points.start, binary->getLHS(), 0);
-            emitOperand(value, points.start, binary->getRHS(), 1);
-            facts.sequencing.push_back({value, interner.intern("sequenced")});
         } else {
             const Sym lhs = valueOfExpr(binary->getLHS());
             const Sym rhs = valueOfExpr(binary->getRHS());
