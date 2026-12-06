@@ -213,6 +213,7 @@
     X(uninit_value, 1)                                                         \
     X(value_origin, 2)                                                         \
     X(value_origin_of, 2)                                                      \
+    X(value_array_origin, 2)                                                   \
     X(slot_holds, 3)                                                           \
     X(slot_alias, 3)                                                           \
     X(address_holds, 3)                                                        \

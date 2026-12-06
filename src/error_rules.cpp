@@ -1194,6 +1194,19 @@ void buildErrorRules(Database &db, Interner &interner) {
             db.value_origin(Value, Origin) <=
                 db.value_arith(Value, Left, Right),
             db.value_origin(Right, Origin));
+    // Pointer arithmetic on an array element loses its exact index. Raise
+    // the origin to the containing array so derived loans overlap siblings.
+    DL_RULE(db.query, (Value, Left, Right, Type, Kind, Origin, Array,
+                      ArrayType),
+            db.value_array_origin(Value, Array) <=
+                db.value_arith(Value, Left, Right),
+                db.value_type(Value, Type),
+                db.type_kind(Type, Kind),
+                Kind == pointer_kind,
+                db.value_origin_of(Value, Origin),
+                db.indexed_path(Origin, Array),
+                db.place_type(Array, ArrayType),
+                db.type_kind(ArrayType, array_kind));
     DL_RULE(db.query, (Value, Source, Kind, Type, Origin),
             db.value_origin_of(Value, Origin) <=
                 db.value_cast(Value, Source, Kind, Type),
@@ -2163,6 +2176,16 @@ void buildErrorRules(Database &db, Interner &interner) {
             db.mutable_loan(Point, Slot, Origin) <=
                 db.slot_alias(Point, Slot, Origin),
             db.mut_borrow_place(Slot));
+    DL_RULE(db.query, (Point, Slot, Value, Array),
+            db.shared_loan(Point, Slot, Array) <=
+                db.slot_holds(Point, Slot, Value),
+                db.borrow_place(Slot), db.pointer_slot(Slot),
+                db.value_array_origin(Value, Array));
+    DL_RULE(db.query, (Point, Slot, Value, Array),
+            db.mutable_loan(Point, Slot, Array) <=
+                db.slot_holds(Point, Slot, Value),
+                db.mut_borrow_place(Slot), db.pointer_slot(Slot),
+                db.value_array_origin(Value, Array));
     DL_RULE(db.query, (Point, LoanSlot, Value, Owner, Origin, Load, Place),
             db.shared_subtree_loan(Point, LoanSlot, Origin) <=
                 db.event_bind(Point, LoanSlot, Value), db.borrow_place(LoanSlot),
@@ -2313,6 +2336,16 @@ void buildErrorRules(Database &db, Interner &interner) {
                 db.flow_edge(Point, Next),
                 db.demand_mutable(Next, Slot, Origin),
                 !db.strong_at(Next, Slot));
+    DL_RULE(db.query, (Point, Slot, Origin, Value, Array),
+            db.demand_mutable(Point, Slot, Array) <=
+                db.use_mutable(Point, Slot, Origin),
+                db.slot_holds(Point, Slot, Value),
+                db.value_array_origin(Value, Array));
+    DL_RULE(db.query, (Point, Slot, Origin, Value, Array),
+            db.demand_shared(Point, Slot, Array) <=
+                db.use_shared(Point, Slot, Origin),
+                db.slot_holds(Point, Slot, Value),
+                db.value_array_origin(Value, Array));
     DL_RULE(db.query, (Point, Slot, Origin),
             db.demand_shared(Point, Slot, Origin) <=
                 db.shared_loan(Point, Slot, Origin), db.caller_place(Slot));
