@@ -211,6 +211,7 @@
     X(dangling_before, 2)                                                      \
     X(ended_after, 2)                                                          \
     X(pointer_slot, 1)                                                         \
+    X(tracked_place, 1)                                                        \
     X(slot_name, 2)                                                            \
     X(loaded_owner, 3)                                                         \
     X(consumed_owner, 1)                                                       \
