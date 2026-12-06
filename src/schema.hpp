@@ -192,6 +192,9 @@
     X(uninit_after, 2)                                                         \
     X(moved_before, 2)                                                         \
     X(moved_after, 2)                                                          \
+    X(caller_moved_before, 2)                                                  \
+    X(caller_moved_after, 2)                                                   \
+    X(caller_move_source, 2)                                                   \
     X(unmoved_before, 2)                                                       \
     X(unmoved_after, 2)                                                        \
     X(init_store, 2)                                                           \

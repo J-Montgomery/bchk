@@ -2935,6 +2935,31 @@ TEST(Catalog, Ret016OwnerTakenOutOfOutParameterIsRejected) {
                    "err_borrow_moved");
 }
 
+TEST(Catalog, Ret016AliasedOwnerOutParameterIsRejected) {
+    expectRejected("int *OWNER take(int *OWNER *MUT_BORROW slot) {"
+                   " int *OWNER *MUT_BORROW q = slot; return *q; }",
+                   "err_borrow_moved");
+}
+
+TEST(Catalog, Ret016PartialOwnerRestorationIsRejected) {
+    expectRejected("#include <stdlib.h>\n"
+                   "void take(int *OWNER *MUT_BORROW slot, int c) {"
+                   " int *OWNER old = *slot;"
+                   " if (c) *slot = malloc(4);"
+                   " free(old); }",
+                   "err_borrow_moved");
+}
+
+TEST(Catalog, Ret016LocalOwnerMoveIsAccepted) {
+    expectSafe("#include <stdlib.h>\n"
+               "void f(void) {"
+               " int *OWNER o = malloc(4);"
+               " int *OWNER *MUT_BORROW p = &o;"
+               " int *OWNER x = *p;"
+               " free(x); }",
+               default_include_str, true);
+}
+
 TEST(Catalog, Ret017BorrowOutParameter) {
     expectSafe("void pick(int *BORROW *MUT_BORROW out,"
                " int *BORROW a LIFETIME_BOUND(out)) { *out = a; }"

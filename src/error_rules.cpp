@@ -748,6 +748,9 @@ void buildErrorRules(Database &db, Interner &interner) {
     DL_RULE(db.query, (Point, Place, From),
             db.moved_before(Point, Place) <= db.flow_edge(From, Point),
             db.moved_after(From, Place));
+    DL_RULE(db.query, (Point, Slot, From),
+            db.caller_moved_before(Point, Slot) <= db.flow_edge(From, Point),
+            db.caller_moved_after(From, Slot));
     DL_RULE(db.query, (Point, Place, From),
             db.unmoved_before(Point, Place) <= db.flow_edge(From, Point),
             db.unmoved_after(From, Place));
@@ -1126,6 +1129,20 @@ void buildErrorRules(Database &db, Interner &interner) {
                 Kind == record_kind);
     DL_RULE(db.query, (Point, Place),
             db.moved_after(Point, Place) <= db.move_source(Point, Place));
+    DL_RULE(db.query, (Point, Slot, Base),
+            db.caller_move_source(Point, Slot) <=
+                db.move_source(Point, Slot), db.deref_base(Slot, Base),
+            db.mut_borrow_place(Base), db.caller_place(Slot));
+    DL_RULE(db.query, (Point, Slot, Base),
+            db.caller_move_source(Point, Slot) <=
+                db.move_source(Point, Slot), db.deref_base(Slot, Base),
+            db.mut_borrow_place(Base), db.caller_slot(Point, Base));
+    DL_RULE(db.query, (Point, Slot),
+            db.caller_moved_after(Point, Slot) <=
+                db.caller_move_source(Point, Slot));
+    DL_RULE(db.query, (Point, Slot),
+            db.caller_moved_after(Point, Slot) <=
+                db.caller_moved_before(Point, Slot), !db.strong_at(Point, Slot));
     DL_RULE(db.query, (Point, Dynamic, Slot, Base, Constant, Index),
             db.moved_after(Point, Dynamic) <= db.move_source(Point, Slot),
             db.place_index(Slot, Base, Constant),
@@ -3261,7 +3278,7 @@ void buildErrorRules(Database &db, Interner &interner) {
             db.slot_name(Base, Name));
     DL_RULE(db.query, (Point, Name, Slot, Base, Fn),
             db.err_borrow_moved(Point, Name) <=
-                db.fn_exit(Fn, Point), db.moved_before(Point, Slot),
+                db.fn_exit(Fn, Point), db.caller_moved_before(Point, Slot),
             db.deref_base(Slot, Base), db.mut_borrow_place(Base),
             db.slot_name(Base, Name));
     DL_RULE(db.query, (Fn, Point, Place, Name),
