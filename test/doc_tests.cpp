@@ -1905,10 +1905,32 @@ GLOBALS(reads(g_state.p.x)) void e(void);
 }
 
 TEST(DocEdgeCases, BC_GLOB_027_Dropeffectonamember) {
+    expectSafe(R"src(struct State { int *OWNER buf; int n; } g_state;
+GLOBALS(drops(g_state.buf)) void reset(void) { free(g_state.buf); g_state.buf = NULL; }
+void f(void) {
+    g_state.buf = malloc(sizeof *g_state.buf);
+    int *BORROW b = g_state.buf;
+    int *BORROW pn = &g_state.n;
+    if (b) { }
+    reset();
+    int v = *pn;
+    (void)v;
+}
+)src", doc_include_str, true);
+
     expectRejected(R"src(struct State { int *OWNER buf; int n; } g_state;
 GLOBALS(drops(g_state.buf)) void reset(void) { free(g_state.buf); g_state.buf = NULL; }
-void f(void) { int *BORROW b = g_state.buf; int *BORROW pn = &g_state.n; reset(); int v = *pn; int w = *b; }
-)src", "err_dangling_borrow", doc_include_str, true);
+void f(void) {
+    g_state.buf = malloc(sizeof *g_state.buf);
+    int *BORROW b = g_state.buf;
+    int *BORROW pn = &g_state.n;
+    if (b) { }
+    reset();
+    int v = *pn;
+    int w = *b;
+    (void)v; (void)w;
+}
+)src", {"err_uaf"}, doc_include_str, true);
 }
 
 TEST(DocEdgeCases, BC_GLOB_028_Returnedmemberloan) {
