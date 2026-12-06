@@ -32,6 +32,8 @@ void *OWNER calloc(size_t count, size_t size) INIT(return(null));
 void *OWNER aligned_alloc(size_t alignment, size_t size);
 DESTROY void *OWNER realloc(void *OWNER p, size_t size) INVALIDATE(p);
 DESTROY void free(void *OWNER p);
+void *OWNER __builtin_malloc(size_t size);
+DESTROY void __builtin_free(void *OWNER p);
 
 EXITS void exit(int status);
 EXITS void abort(void);

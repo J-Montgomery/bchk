@@ -20,6 +20,7 @@ function(add_bchk_test test_name)
 endfunction()
 
 add_bchk_test(basic_tests basic_tests.cpp)
+add_bchk_test(doc_tests doc_tests.cpp)
 add_bchk_test(flow_tests flow_tests.cpp)
 add_bchk_test(rule_tests rule_tests.cpp)
 
