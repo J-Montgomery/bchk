@@ -354,7 +354,7 @@ TEST(DocEdgeCases, BC_OWN_008_AssignmentInsideCondition) {
 TEST(DocEdgeCases, BC_OWN_009_MoveOutOfFieldThroughPointer) {
     expectRejected("struct S { int *OWNER p; };"
                    "int *OWNER take(struct S *MUT_BORROW s) { return s->p; }",
-                   "err_mut_conflict", doc_include_str, true);
+                   "err_borrow_moved", doc_include_str, true);
 }
 
 TEST(DocEdgeCases, BC_OWN_010_StoreOverLiveOwner) {

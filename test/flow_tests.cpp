@@ -893,7 +893,7 @@ TEST(FlowLoanIndex, DistinctConstantIndexesAreDisjoint) {
 TEST(FlowRestore, MutableBorrowFieldMustBeRestoredAtExit) {
     expectRejected("struct S { int *OWNER p; };"
                    "int *OWNER take(struct S *MUT_BORROW s) { return s->p; }",
-                   "err_mut_conflict");
+                   "err_borrow_moved");
 }
 
 TEST(FlowRestore, RestoringMutableBorrowFieldIsAccepted) {
