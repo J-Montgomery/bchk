@@ -970,37 +970,29 @@ TEST(Destroy, NestedOwnerCleanupIsAccepted) {
 }
 
 TEST(Destroy, WrongDestroyForFileIsRejected) {
-    const Report report = analyzeWithSummary(
+    const Report report = analyzeWithSystemSummaries(
         "#include <stdio.h>\n"
         "DESTROY void free(void *OWNER p);\n"
-        "void f(void) { FILE *OWNER file = fopen(\"x\", \"r\"); free(file); }",
-        "#include <stdio.h>\n"
-        "FILE *OWNER fopen(const char *BORROW p, const char *BORROW m);"
-        "DESTROY int fclose(FILE *OWNER stream);",
-        "filedestroy");
+        "void f(void) { FILE *OWNER file = fopen(\"x\", \"r\"); free(file); }");
     EXPECT_TRUE(relationPresent(report, "err_wrong_destroy"));
 }
 
 TEST(Termination, ExitCallDiscardsLocalOwner) {
-    const Report report = analyzeWithSummary(
+    const Report report = analyzeWithSystemSummaries(
         "#include <stdlib.h>\n"
         "void *OWNER alloc(unsigned long n);"
         "DESTROY void release(void *OWNER p);"
-        "void f(void) { void *OWNER p = alloc(1); exit(0); }",
-        "_Noreturn EXITS void exit(int status);",
-        "exitlocal");
+        "void f(void) { void *OWNER p = alloc(1); exit(0); }");
     EXPECT_TRUE(report.verified);
 }
 
 TEST(Termination, ConditionalExitStillLeaks) {
-    const Report report = analyzeWithSummary(
+    const Report report = analyzeWithSystemSummaries(
         "#include <stdlib.h>\n"
         "void *OWNER alloc(unsigned long n);"
         "DESTROY void release(void *OWNER p);"
         "void f(int c) { void *OWNER p = alloc(1);"
-        " if (c) exit(0); (void)p; }",
-        "_Noreturn EXITS void exit(int status);",
-        "exitbranch");
+        " if (c) exit(0); (void)p; }");
     EXPECT_TRUE(relationPresent(report, "err_leak"));
 }
 
@@ -1456,68 +1448,44 @@ TEST(ByteCopy, ZeroFillOfPointerFreeIsAccepted) {
 }
 
 TEST(Streams, OpenUseCloseIsAccepted) {
-    const Report report = analyzeWithSummary(
+    const Report report = analyzeWithSystemSummaries(
         "#include <stdio.h>\n"
         "void f(void) { FILE *OWNER file = fopen(\"x\", \"r\");"
-        " fgetc(file); fclose(file); }",
-        "#include <stdio.h>\n"
-        "FILE *OWNER fopen(const char *BORROW p, const char *BORROW m);"
-        "DESTROY int fclose(FILE *OWNER stream);"
-        "int fgetc(FILE *MUT_BORROW stream);",
-        "streamsafe");
+        " fgetc(file); fclose(file); }");
     EXPECT_TRUE(report.verified);
 }
 
 TEST(Streams, UnclosedStreamLeaks) {
-    const Report report = analyzeWithSummary(
+    const Report report = analyzeWithSystemSummaries(
         "#include <stdio.h>\n"
         "void f(void) { FILE *OWNER file = fopen(\"x\", \"r\");"
-        " (void)file; }",
-        "#include <stdio.h>\n"
-        "FILE *OWNER fopen(const char *BORROW p, const char *BORROW m);",
-        "streamleak");
+        " (void)file; }");
     EXPECT_TRUE(relationPresent(report, "err_leak"));
 }
 
 TEST(Streams, UnclosedTempFileLeaks) {
-    const Report report = analyzeWithSummary(
+    const Report report = analyzeWithSystemSummaries(
         "#include <stdio.h>\n"
-        "void f(void) { FILE *OWNER file = tmpfile(); (void)file; }",
-        "#include <stdio.h>\n"
-        "FILE *OWNER tmpfile(void);",
-        "tempfileleak");
+        "void f(void) { FILE *OWNER file = tmpfile(); (void)file; }");
     EXPECT_TRUE(relationPresent(report, "err_leak"));
 }
 
 TEST(Streams, ClosedStreamAliasIsRejected) {
-    const Report report = analyzeWithSummary(
+    const Report report = analyzeWithSystemSummaries(
         "#include <stdio.h>\n"
         "void f(void) { FILE *OWNER file = fopen(\"x\", \"r\");"
-        " FILE *BORROW alias = file; fclose(file); feof(alias); }",
-        "#include <stdio.h>\n"
-        "FILE *OWNER fopen(const char *BORROW p, const char *BORROW m);"
-        "DESTROY int fclose(FILE *OWNER stream);"
-        "int feof(FILE *BORROW stream);",
-        "streamuaf");
+        " FILE *BORROW alias = file; fclose(file); feof(alias); }");
     EXPECT_TRUE(relationPresent(report, "err_uaf"));
 }
 
 TEST(Streams, StandardStreamIsBorrowed) {
-    const Report report = analyzeWithSummary(
+    const Report report = analyzeWithSystemSummaries(
         "#include <stdio.h>\n"
-        "void f(void) { fgetc(stdin); }",
-        "#include <stdio.h>\n"
-        "int fgetc(FILE *MUT_BORROW stream);"
-        "extern FILE *MUT_BORROW stdin;",
-        "streamstdin");
+        "void f(void) { fgetc(stdin); }");
     EXPECT_TRUE(report.verified);
-    const Report closed = analyzeWithSummary(
+    const Report closed = analyzeWithSystemSummaries(
         "#include <stdio.h>\n"
-        "void f(void) { fclose(stdin); }",
-        "#include <stdio.h>\n"
-        "DESTROY int fclose(FILE *OWNER stream);"
-        "extern FILE *MUT_BORROW stdin;",
-        "streamclosestdin");
+        "void f(void) { fclose(stdin); }");
     EXPECT_TRUE(relationPresent(closed, "err_role_conversion"));
 }
 
@@ -1685,53 +1653,41 @@ TEST(InlineDefinitions, ExternalInlineNeedsExternalDefinition) {
                "void f(int *BORROW q) { int *BORROW r = get(q); (void)r; }");
 }
 
-namespace {
-const std::string qsort_summary =
-    "#include <stddef.h>\n"
-    "typedef int (*bchk_compar)(const void *BORROW, const void *BORROW);\n"
-    "void qsort(void *MUT_BORROW base, size_t n, size_t size,"
-    " bchk_compar cmp) INVOKE(cmp) INVALIDATE(base);\n";
-} // namespace
-
 TEST(Callbacks, QsortWithPointerFreeElementsIsAccepted) {
-    const Report report = analyzeWithSummary(
+    const Report report = analyzeWithSystemSummaries(
         "#include <stdlib.h>\n"
         "static int cmp_int(const void *BORROW a, const void *BORROW b)"
         " { (void)a; (void)b; return 0; }"
         "void f(void) { int v[4] = {3, 2, 1, 0};"
-        " qsort(v, 4, sizeof v[0], cmp_int); }",
-        qsort_summary, "qsortok");
+        " qsort(v, 4, sizeof v[0], cmp_int); }");
     EXPECT_TRUE(report.verified);
 }
 
 TEST(Callbacks, QsortWithPointerBearingElementsIsRejected) {
-    const Report report = analyzeWithSummary(
+    const Report report = analyzeWithSystemSummaries(
         "#include <stdlib.h>\n"
         "struct S { int *BORROW p; };"
         "static int cmp_s(const void *BORROW a, const void *BORROW b)"
         " { (void)a; (void)b; return 0; }"
-        "void f(struct S *MUT_BORROW v) { qsort(v, 2, sizeof *v, cmp_s); }",
-        qsort_summary, "qsortptr");
+        "void f(struct S *MUT_BORROW v) { qsort(v, 2, sizeof *v, cmp_s); }");
     EXPECT_TRUE(relationPresent(report, "err_invalidate_type"));
 }
 
 TEST(Callbacks, QsortWithUnknownCallbackIsRejected) {
-    const Report report = analyzeWithSummary(
+    const Report report = analyzeWithSystemSummaries(
         "#include <stdlib.h>\n"
         "void f(int (*cmp)(const void *, const void *)) {"
-        " int v[2] = {0}; qsort(v, 2, sizeof v[0], cmp); }",
-        qsort_summary, "qsortunknown");
+        " int v[2] = {0}; qsort(v, 2, sizeof v[0], cmp); }");
     EXPECT_TRUE(relationPresent(report, "err_callback_arg"));
 }
 
 TEST(Callbacks, DestructiveCallbackIsRejected) {
-    const Report report = analyzeWithSummary(
+    const Report report = analyzeWithSystemSummaries(
         "#include <stdlib.h>\n"
         "int *OWNER g;"
         "static int cmp_d(const void *BORROW a, const void *BORROW b)"
         " GLOBALS(drops(g));"
-        "void f(void) { int v[2] = {0}; qsort(v, 2, sizeof v[0], cmp_d); }",
-        qsort_summary, "qsortdrop");
+        "void f(void) { int v[2] = {0}; qsort(v, 2, sizeof v[0], cmp_d); }");
     EXPECT_TRUE(relationPresent(report, "err_callback_effect"));
 }
 
@@ -1769,11 +1725,6 @@ TEST(Reopen, FailedReopenConsumesOldOwner) {
 }
 
 namespace {
-const std::string libc_alloc_summary =
-    "#include <stddef.h>\n"
-    "void *OWNER malloc(size_t n);\n"
-    "void *OWNER calloc(size_t n, size_t m) INIT(return(null));\n"
-    "DESTROY void free(void *OWNER p);\n";
 const std::string fresh_alloc_summary =
     "#include <stddef.h>\n"
     "void *OWNER alloc(unsigned long n);\n";
@@ -1843,12 +1794,11 @@ TEST(FreshAllocation, StoreAfterMovingFieldOutIsAccepted) {
 }
 
 TEST(FreshAllocation, StoreToCallocFieldIsRejected) {
-    const Report report = analyzeWithSummary(
+    const Report report = analyzeWithSystemSummaries(
         "#include <stdlib.h>\n"
         "struct node { struct node *OWNER next; };"
         "void f(void) { struct node *OWNER c = calloc(1, sizeof *c);"
-        " c->next = 0; free(c); }",
-        libc_alloc_summary, "freshcallocstore");
+        " c->next = 0; free(c); }");
     EXPECT_TRUE(relationPresent(report, "err_owner_write"));
 }
 
@@ -1863,30 +1813,27 @@ TEST(FreshAllocation, ReadOfMallocFieldAfterBindIsRejected) {
 }
 
 TEST(FreshAllocation, ReleaseOfUnwrittenMallocOwnerFieldIsAccepted) {
-    const Report report = analyzeWithSummary(
+    const Report report = analyzeWithSystemSummaries(
         "#include <stdlib.h>\n"
         "struct node { struct node *OWNER next; };"
-        "void f(void) { struct node *OWNER c = malloc(sizeof *c); free(c); }",
-        libc_alloc_summary, "freshmallocrelease");
+        "void f(void) { struct node *OWNER c = malloc(sizeof *c); free(c); }");
     EXPECT_TRUE(report.verified);
 }
 
 TEST(FreshAllocation, CallocFieldReadIsAccepted) {
-    const Report report = analyzeWithSummary(
+    const Report report = analyzeWithSystemSummaries(
         "#include <stdlib.h>\n"
         "struct node { struct node *OWNER next; };"
         "void f(void) { struct node *OWNER c = calloc(1, sizeof *c);"
-        " (void)c->next; free(c); }",
-        libc_alloc_summary, "freshcallocread");
+        " (void)c->next; free(c); }");
     EXPECT_TRUE(report.verified);
 }
 
 TEST(FreshAllocation, CallocReleaseOfUnwrittenOwnerFieldIsAccepted) {
-    const Report report = analyzeWithSummary(
+    const Report report = analyzeWithSystemSummaries(
         "#include <stdlib.h>\n"
         "struct node { struct node *OWNER next; };"
-        "void f(void) { struct node *OWNER c = calloc(1, sizeof *c); free(c); }",
-        libc_alloc_summary, "freshcallocrelease");
+        "void f(void) { struct node *OWNER c = calloc(1, sizeof *c); free(c); }");
     EXPECT_TRUE(report.verified);
 }
 
@@ -1915,15 +1862,14 @@ TEST(FreshAllocation, NonFreshOwnerFieldOverwriteLosesRoot) {
 }
 
 TEST(FreshAllocation, CallocNullSeedDoesNotDischargeALaterOwner) {
-    const Report report = analyzeWithSummary(
+    const Report report = analyzeWithSystemSummaries(
         "#include <stdlib.h>\n"
         "struct node { struct node *OWNER next; };"
         "void f(int k) {"
         " struct node *OWNER c = calloc(1, sizeof *c);"
         " if (k) { c->next = malloc(sizeof *c->next);"
         " c->next->next = 0; }"
-        " free(c); }",
-        libc_alloc_summary, "freshcallocbranch");
+        " free(c); }");
     EXPECT_TRUE(relationPresent(report, "err_nested_owner"));
 }
 
@@ -2318,17 +2264,11 @@ TEST(Catalog, Life010TemporaryArrayMemberDecayIsRejected) {
 }
 
 TEST(Catalog, Life021ReallocGrowthIsRejected) {
-    const std::string summary =
-        "#include <stddef.h>\n"
-        "void *OWNER calloc(size_t n, size_t m) INIT(return(null));\n"
-        "DESTROY void *OWNER realloc(void *OWNER p, size_t n) INVALIDATE(p);\n"
-        "DESTROY void free(void *OWNER p);\n";
-    const Report report = analyzeWithSummary(
+    const Report report = analyzeWithSystemSummaries(
         "#include <stdlib.h>\n"
         "void f(void) { int *BORROW *OWNER a = calloc(2, sizeof *a);"
         " int *BORROW *OWNER b = realloc(a, 4 * sizeof *b);"
-        " int *BORROW p = b[3]; (void)p; }",
-        summary, "life021");
+        " int *BORROW p = b[3]; (void)p; }");
     EXPECT_TRUE(relationPresent(report, "err_invalidate_type"));
 }
 
@@ -2945,15 +2885,11 @@ TEST(RecordResults, ReturnedResultIsAccepted) {
 }
 
 TEST(NestedOwner, NullStoreDischargesFieldBeforeRelease) {
-    const Report report = analyzeWithSummary(
+    const Report report = analyzeWithSystemSummaries(
         "#include <stdlib.h>\n"
         "struct S { int *OWNER p; };"
         "void f(void) { struct S *OWNER t = malloc(sizeof *t);"
-        " t->p = 0; free(t); }",
-        "#include <stddef.h>\n"
-        "void *OWNER malloc(unsigned long n);\n"
-        "DESTROY void free(void *OWNER p);\n",
-        "nullfieldrelease");
+        " t->p = 0; free(t); }");
     EXPECT_TRUE(report.verified);
     EXPECT_TRUE(report.errors.empty());
 }
