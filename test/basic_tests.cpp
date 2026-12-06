@@ -1735,58 +1735,36 @@ TEST(Callbacks, DestructiveCallbackIsRejected) {
     EXPECT_TRUE(relationPresent(report, "err_callback_effect"));
 }
 
-namespace {
-const std::string realloc_summary =
-    "#include <stddef.h>\n"
-    "void *OWNER malloc(size_t n);\n"
-    "DESTROY void *OWNER realloc(void *OWNER p, size_t n) INVALIDATE(p);\n"
-    "DESTROY void free(void *OWNER p);\n";
-} // namespace
-
 TEST(Realloc, PointerFreeReallocationIsAccepted) {
-    const Report report = analyzeWithSummary(
+    const Report report = analyzeWithSystemSummaries(
         "#include <stdlib.h>\n"
         "void f(void) { int *OWNER p = malloc(4 * sizeof *p);"
-        " p = realloc(p, 8 * sizeof *p); free(p); }",
-        realloc_summary, "reallocok");
+        " p = realloc(p, 8 * sizeof *p); free(p); }");
     EXPECT_TRUE(report.verified);
 }
 
 TEST(Realloc, PointerBearingStorageIsRejected) {
-    const Report report = analyzeWithSummary(
+    const Report report = analyzeWithSystemSummaries(
         "#include <stdlib.h>\n"
         "struct S { int *BORROW p; };"
-        "void f(struct S *OWNER p) { p = realloc(p, sizeof *p); free(p); }",
-        realloc_summary, "reallocptr");
+        "void f(struct S *OWNER p) { p = realloc(p, sizeof *p); free(p); }");
     EXPECT_TRUE(relationPresent(report, "err_invalidate_type"));
 }
 
-namespace {
-const std::string reopen_summary =
-    "#include <stdio.h>\n"
-    "FILE *OWNER fopen(const char *BORROW pathname, const char *BORROW mode);\n"
-    "DESTROY FILE *OWNER freopen(const char *BORROW pathname,\n"
-    "                            const char *BORROW mode,\n"
-    "                            FILE *OWNER stream) INVALIDATE(stream);\n"
-    "DESTROY int fclose(FILE *OWNER stream);\n";
-} // namespace
-
 TEST(Reopen, OwnerHandleIsReplaced) {
-    const Report report = analyzeWithSummary(
+    const Report report = analyzeWithSystemSummaries(
         "#include <stdio.h>\n"
         "void f(void) { FILE *OWNER file = fopen(\"a\", \"r\");"
-        " file = freopen(\"b\", \"w\", file); fclose(file); }",
-        reopen_summary, "reopenok");
+        " file = freopen(\"b\", \"w\", file); fclose(file); }");
     EXPECT_TRUE(report.verified);
 }
 
 TEST(Reopen, FailedReopenConsumesOldOwner) {
-    const Report report = analyzeWithSummary(
+    const Report report = analyzeWithSystemSummaries(
         "#include <stdio.h>\n"
         "void f(void) { FILE *OWNER file = fopen(\"a\", \"r\");"
         " file = freopen(\"b\", \"w\", file); if (!file) return;"
-        " fclose(file); }",
-        reopen_summary, "reopenfail");
+        " fclose(file); }");
     EXPECT_TRUE(report.verified);
 }
 

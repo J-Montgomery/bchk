@@ -6,6 +6,8 @@ function(add_bchk_test test_name)
     target_compile_options(${test_name} PRIVATE -Wall -Wextra)
     target_compile_definitions(${test_name} PRIVATE
         BCHK_TEST_INCLUDE_DIR="$<TARGET_PROPERTY:bchk_headers,INTERFACE_INCLUDE_DIRECTORIES>"
+        BCHK_TEST_SYSTEM_SUMMARIES_COUNT=${BCHK_SYSTEM_SUMMARIES_COUNT}
+        "BCHK_TEST_SYSTEM_SUMMARIES=${BCHK_SYSTEM_SUMMARIES_QUOTED}"
     )
     target_include_directories(${test_name} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${bchk_core_INCLUDE_DIRS})
 

@@ -476,7 +476,8 @@ bchk::Report analyzeFacts(Database &db, bchk::ExtractedFactSet &fact_set,
 // NOLINTNEXTLINE(clang-diagnostic-unused-parameter)
 Report analyzeSrcString(const std::string &c_source,
                         const std::vector<std::string> &args,
-                        const std::vector<std::string> &summary_paths) {
+                        const std::vector<std::string> &summary_paths,
+                        const std::string &summary_layer) {
     Database db;
     Interner interner;
     PointSourceMap point_loc{};
@@ -486,7 +487,7 @@ Report analyzeSrcString(const std::string &c_source,
     tool.mapVirtualFile("input.c", c_source);
 
     bchk::ExtractedFactSet facts = bchk::generateFacts(tool);
-    generateSummaryFacts(facts, ".", summary_paths, args);
+    generateSummaryFacts(facts, ".", summary_paths, args, summary_layer);
     return analyzeFacts(db, facts, {});
 }
 
@@ -582,7 +583,9 @@ static Facts extractSummaryFacts(Interner &interner, PointSourceMap &point_loc,
     clang::tooling::FixedCompilationDatabase compilations(directory, args);
     clang::tooling::ClangTool tool(compilations, {path});
     tool.appendArgumentsAdjuster(clang::tooling::getInsertArgumentAdjuster(
-        {"-fsyntax-only", "-DBCHK_ANNOTATIONS=1", "-x", "c",
+        {"-x", "c"}, clang::tooling::ArgumentInsertPosition::BEGIN));
+    tool.appendArgumentsAdjuster(clang::tooling::getInsertArgumentAdjuster(
+        {"-fsyntax-only", "-DBCHK_ANNOTATIONS=1",
          "-Werror=unknown-attributes", "-Werror=ignored-attributes"},
         clang::tooling::ArgumentInsertPosition::END));
 

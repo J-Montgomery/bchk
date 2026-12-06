@@ -1,10 +1,12 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <filesystem>
 #include <fstream>
 #include <map>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -107,6 +109,18 @@ analyzeWithSummaries(const std::string &source,
         std::filesystem::remove(path);
     }
     return report;
+}
+
+constexpr std::array<std::string_view, BCHK_TEST_SYSTEM_SUMMARIES_COUNT>
+    system_summaries{BCHK_TEST_SYSTEM_SUMMARIES};
+
+[[maybe_unused]] Report analyzeWithSystemSummaries(const std::string &source) {
+    std::vector<std::string> paths;
+    paths.reserve(system_summaries.size());
+    for (std::string_view summary : system_summaries) {
+        paths.emplace_back(summary);
+    }
+    return analyzeSrcString(include_str + source, args, paths, "system");
 }
 
 [[maybe_unused]] BatchReport analyzeBatch(std::vector<TestCase> testcases) {

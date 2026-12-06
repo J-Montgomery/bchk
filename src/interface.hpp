@@ -12,7 +12,8 @@ namespace bchk {
 
 Report analyzeSrcString(const std::string &c_source,
                         const std::vector<std::string> &args = {},
-                        const std::vector<std::string> &summary_paths = {});
+                        const std::vector<std::string> &summary_paths = {},
+                        const std::string &summary_layer = "summary");
 Report analyzeFacts(Database &db, ExtractedFactSet &fact_set,
                     const std::unordered_set<std::string> &disabled = {});
 
