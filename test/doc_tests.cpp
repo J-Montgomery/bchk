@@ -841,7 +841,7 @@ TEST(DocEdgeCases, BC_RET_014_OwnerOutParameter) {
     expectRejected(
         "void make(int *OWNER *MUT_BORROW out) { *out = malloc(4); }"
         "void g(void) { int *OWNER p = malloc(4); make(&p); free(p); }",
-        "err_owner_write", doc_include_str, true);
+        "err_out_occupied", doc_include_str, true);
 }
 
 TEST(DocEdgeCases, BC_RET_015_OutParameterNotWrittenOnEveryPath) {
