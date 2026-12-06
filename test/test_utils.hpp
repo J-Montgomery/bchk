@@ -36,12 +36,15 @@ bool relationPresent(const Report &report, const std::string &relation) {
     return false;
 }
 
-const std::string include_str = "#include <borrowck.h>\n";
+const std::string default_include_str = "#include <borrowck.h>\n";
 std::vector<std::string> args = {std::string("-std=c23"),
                                  std::string("-I") + BCHK_TEST_INCLUDE_DIR};
 
-[[maybe_unused]] Report expectSafe(const std::string &source) {
-    const Report report = analyzeSrcString(include_str + source, args);
+Report analyzeWithSystemSummaries(const std::string &source,
+                                  const std::string &include);
+
+[[maybe_unused]] Report expectSafe(const Report &report,
+                                   const std::string &source) {
     EXPECT_TRUE(report.verified)
         << "Expected code to be accepted, but it failed.\n"
         << "  code: " << source;
@@ -50,9 +53,9 @@ std::vector<std::string> args = {std::string("-std=c23"),
     return report;
 }
 
-[[maybe_unused]] Report expectRejected(const std::string &source,
+[[maybe_unused]] Report expectRejected(const Report &report,
+                                       const std::string &source,
                                        const std::string &relation) {
-    const Report report = analyzeSrcString(include_str + source, args);
     EXPECT_FALSE(report.verified) << "  code: " << source;
     bool found = relationPresent(report, relation);
     if (!found) {
@@ -73,26 +76,45 @@ std::vector<std::string> args = {std::string("-std=c23"),
     return report;
 }
 
-[[maybe_unused]] Report analyzeWithSummary(const std::string &source,
-                                           const std::string &summary,
-                                           const std::string &tag) {
+[[maybe_unused]] Report
+expectSafe(const std::string &source,
+           const std::string &include = default_include_str,
+           bool use_system_summaries = false) {
+    return expectSafe(use_system_summaries
+                          ? analyzeWithSystemSummaries(source, include)
+                          : analyzeSrcString(include + source, args),
+                      source);
+}
+
+[[maybe_unused]] Report
+expectRejected(const std::string &source, const std::string &relation,
+               const std::string &include = default_include_str,
+               bool use_system_summaries = false) {
+    return expectRejected(use_system_summaries
+                              ? analyzeWithSystemSummaries(source, include)
+                              : analyzeSrcString(include + source, args),
+                          source, relation);
+}
+
+[[maybe_unused]] Report
+analyzeWithSummary(const std::string &source, const std::string &summary,
+                   const std::string &tag,
+                   const std::string &include = default_include_str) {
     const std::filesystem::path path =
-        std::filesystem::temp_directory_path() /
-        ("bchk_summary_" + tag + ".h");
+        std::filesystem::temp_directory_path() / ("bchk_summary_" + tag + ".h");
     {
         std::ofstream out(path);
-        out << include_str << summary;
+        out << default_include_str << summary;
     }
     const Report report =
-        analyzeSrcString(include_str + source, args, {path.string()});
+        analyzeSrcString(include + source, args, {path.string()});
     std::filesystem::remove(path);
     return report;
 }
 
-[[maybe_unused]] Report
-analyzeWithSummaries(const std::string &source,
-                     const std::vector<std::string> &summaries,
-                     const std::string &tag) {
+[[maybe_unused]] Report analyzeWithSummaries(
+    const std::string &source, const std::vector<std::string> &summaries,
+    const std::string &tag, const std::string &include = default_include_str) {
     std::vector<std::string> paths;
     for (size_t i = 0; i < summaries.size(); ++i) {
         const std::filesystem::path path =
@@ -100,11 +122,11 @@ analyzeWithSummaries(const std::string &source,
             ("bchk_summary_" + tag + "_" + std::to_string(i) + ".h");
         {
             std::ofstream out(path);
-            out << include_str << summaries[i];
+            out << default_include_str << summaries[i];
         }
         paths.push_back(path.string());
     }
-    const Report report = analyzeSrcString(include_str + source, args, paths);
+    const Report report = analyzeSrcString(include + source, args, paths);
     for (const std::string &path : paths) {
         std::filesystem::remove(path);
     }
@@ -114,17 +136,19 @@ analyzeWithSummaries(const std::string &source,
 constexpr std::array<std::string_view, BCHK_TEST_SYSTEM_SUMMARIES_COUNT>
     system_summaries{BCHK_TEST_SYSTEM_SUMMARIES};
 
-[[maybe_unused]] Report analyzeWithSystemSummaries(const std::string &source) {
+[[maybe_unused]] Report
+analyzeWithSystemSummaries(const std::string &source,
+                           const std::string &include = default_include_str) {
     std::vector<std::string> paths;
     paths.reserve(system_summaries.size());
     for (std::string_view summary : system_summaries) {
         paths.emplace_back(summary);
     }
-    return analyzeSrcString(include_str + source, args, paths, "system");
+    return analyzeSrcString(include + source, args, paths, "system");
 }
 
 [[maybe_unused]] BatchReport analyzeBatch(std::vector<TestCase> testcases) {
-    std::string src = include_str;
+    std::string src = default_include_str;
     BatchReport out;
     std::map<size_t, size_t> line_case_map;
 

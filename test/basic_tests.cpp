@@ -2575,7 +2575,7 @@ TEST(Catalog, Call013UnprototypedCallUsesLaterDefinition) {
     std::vector<std::string> c17 = args;
     c17[0] = "-std=gnu17";
     Report accepted = analyzeSrcString(
-        include_str +
+        default_include_str +
             "DESTROY void release(void *OWNER q);"
             "int g();"
             "void h(int *OWNER p) { g(p); }"
@@ -2583,13 +2583,13 @@ TEST(Catalog, Call013UnprototypedCallUsesLaterDefinition) {
         c17);
     EXPECT_TRUE(accepted.verified);
     Report no_info = analyzeSrcString(
-        include_str + "int other();"
+        default_include_str + "int other();"
                       "void k(int *BORROW p) { other(p); }",
         c17);
     EXPECT_FALSE(no_info.verified);
     EXPECT_TRUE(relationPresent(no_info, "err_call_type"));
     Report wrong_count = analyzeSrcString(
-        include_str +
+        default_include_str +
             "DESTROY void release(void *OWNER q);"
             "int g();"
             "void h(int *OWNER a, int *OWNER b) { g(a, b); }"
@@ -2598,7 +2598,7 @@ TEST(Catalog, Call013UnprototypedCallUsesLaterDefinition) {
     EXPECT_FALSE(wrong_count.verified);
     EXPECT_TRUE(relationPresent(wrong_count, "err_call_type"));
     Report wrong_role = analyzeSrcString(
-        include_str +
+        default_include_str +
             "DESTROY void release(void *OWNER q);"
             "int g();"
             "void h(int *BORROW p) { g(p); }"
@@ -2612,14 +2612,14 @@ TEST(Catalog, Call014KnRDefinitionRoles) {
     std::vector<std::string> c89 = args;
     c89[0] = "-std=gnu89";
     Report accepted = analyzeSrcString(
-        include_str +
+        default_include_str +
             "DESTROY void release(void *OWNER q);"
             "int g(q, n) int *OWNER q; int n; { release(q); return n; }"
             "int h(r) int *BORROW r; { return *r; }",
         c89);
     EXPECT_TRUE(accepted.verified);
     Report missing = analyzeSrcString(
-        include_str + "int h(r) int *r; { return *r; }", c89);
+        default_include_str + "int h(r) int *r; { return *r; }", c89);
     EXPECT_FALSE(missing.verified);
     EXPECT_TRUE(relationPresent(missing, "err_ptr_missing_role"));
 }
@@ -3312,7 +3312,7 @@ TEST(Catalog, Decl019AnonymousMembers) {
     expectSafe("struct W { struct { int *OWNER a; };"
                " struct { int *OWNER b; }; } w;");
     const Report distinct = analyzeSrcString(
-        include_str +
+        default_include_str +
             "struct W { struct { int *OWNER a; };"
             " struct { int *OWNER b; }; } w;"
             "void f(void) { int *OWNER *MUT_BORROW x = &w.a;"
@@ -3407,14 +3407,14 @@ TEST(Catalog, Decl029ImplicitFunctionDeclaration) {
         std::string("-std=c89"),
         std::string("-I") + BCHK_TEST_INCLUDE_DIR};
     const Report accepted = analyzeSrcString(
-        include_str +
+        default_include_str +
             "void free(void *OWNER p);"
             "void f(int *OWNER p) { undeclared(p); }"
             "int undeclared(int *OWNER q) { free(q); return 0; }",
         c89);
     EXPECT_TRUE(accepted.verified);
     const Report rejected = analyzeSrcString(
-        include_str + "void f(int *OWNER p) { undeclared(p); }", c89);
+        default_include_str + "void f(int *OWNER p) { undeclared(p); }", c89);
     EXPECT_FALSE(rejected.verified);
     EXPECT_TRUE(relationPresent(rejected, "err_unbodied_fn"));
     expectRejected("void f(int *OWNER p) { undeclared(p); }",
