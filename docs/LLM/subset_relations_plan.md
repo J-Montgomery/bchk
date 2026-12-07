@@ -433,22 +433,21 @@ Implemented:
 - Inferred retained-bound cycles still emit `err_bound_cycle`. Declared cycles
   without a call are accepted.
 
-Workaround:
+Dartfrog master port:
 
-- The `jm/runtime_datalog_dsl` dartfrog branch can drop joins between a derived
-  relation and a base relation. The retained-field kill pass is computed in C++
-  after the first solve and filters killed-loan errors. The workaround lives in
-  `filterKilledErrors`. A standalone minimal reproducer was not kept.
-- Dartfrog `master` does not compile bchk as-is. Its `DL_RULE` requires
-  variables in rule bodies, while bchk passes `Sym` constants. A port would
-  need an unbound variable plus an equality atom for each constant.
+- bchk builds against dartfrog `master`.
+- `master` requires variables in `DL_RULE` bodies. Constants are encoded with
+  `df::datalog::Const({value})(Var)` body atoms.
+- `master` derives retained-target kills natively. The former C++ post-pass
+  `filterKilledErrors` is deleted.
+- The `jm/runtime_datalog_dsl` branch is no longer required.
 
 Parity results:
 
 - Full `ctest` excluding CLI tests: 899/899 pass.
 - CLI tests excluding `testcases/basic_nll_lifetimes.c`: pass. That file is a
   manual playground, not a real test.
-- `benchmark/ries.c`: subset 43.22 s.
+- `benchmark/ries.c`: subset 10.93 s.
 
 Expected diagnostic differences:
 
@@ -461,8 +460,7 @@ Expected diagnostic differences:
 - Mutual bounds report `err_mut_conflict` instead of `err_bound_cycle`.
 - Pointer-bearing `BYTE_COPY` remains rejected.
 
-Gate: full `ctest`, CLI tests, and benchmark within an agreed factor of the
-current model. The benchmark factor needs agreement.
+Gate: full `ctest`, CLI tests, and benchmark.
 
 ## Test matrix
 

@@ -129,10 +129,10 @@ LLVM versions >= 18.x.x
     LibTooling      (required)
     clang-format    (optional)
     clang-tidy      (optional)
-Dartfrog >= any
+Dartfrog master
 ```
 
-**bchk** depends on [Dartfrog](https://github.com/J-Montgomery/dartfrog), LLVM, Clang, and LibTooling. Development has been done with LLVM versions >= 18.x.x, but earlier versions may also work. **bchk** uses clang-format and clang-tidy of the same version to enforce formatting and lint rules. 
+**bchk** depends on [Dartfrog](https://github.com/J-Montgomery/dartfrog) master, LLVM, Clang, and LibTooling. Its `df::datalog::Const` predicate wrapper is required for constants in rules. Development has been done with LLVM versions >= 18.x.x, but earlier versions may also work. **bchk** uses clang-format and clang-tidy of the same version to enforce formatting and lint rules.
 
 **bchk** is slow to compile because Dartfrog abuses the compiler to do compile time query planning.
 

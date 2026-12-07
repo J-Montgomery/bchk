@@ -104,7 +104,6 @@ struct Report {
 void loadRelations(Database &db, Facts facts);
 void buildErrorRules(Database &db, Interner &);
 void buildSubsetRules(Database &db, Interner &);
-void filterKilledErrors(Report &report, const Database &db);
 } // namespace bchk
 
 #endif

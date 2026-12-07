@@ -221,6 +221,9 @@
     X(retained_region, 1)                                                      \
     X(retained_at, 2)                                                          \
     X(retained_loan, 1)                                                        \
+    X(retained_target, 2)                                                      \
+    X(killed, 2)                                                               \
+    X(killed_after, 2)                                                         \
     X(retain_edge_inferred, 3)                                                 \
     X(retain_path_inferred, 3)                                                 \
     X(retain_cycle_inferred, 1)                                                \

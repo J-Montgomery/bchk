@@ -544,7 +544,6 @@ bchk::Report analyzeFacts(Database &db, bchk::ExtractedFactSet &fact_set,
 
     Report report =
         collectReport(db, fact_set.interner, fact_set.point_loc, disabled);
-    filterKilledErrors(report, db);
     return report;
 }
 
