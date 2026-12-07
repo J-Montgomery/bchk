@@ -85,6 +85,7 @@ add_library(bchk_core
                         src/interface.cpp
                         src/fact_loader.cpp
                         src/error_rules.cpp
+                        src/subset_rules.cpp
 )
 
 target_include_directories(bchk_core PUBLIC src)

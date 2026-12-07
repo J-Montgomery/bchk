@@ -270,6 +270,9 @@ int main(int argc, const char **argv) {
                   error.warning ? clang::DiagnosticsEngine::Warning
                                 : clang::DiagnosticsEngine::Error,
                   error.text);
+        for (const bchk::ErrorNote &note : error.notes) {
+            diag.emit(note.loc, clang::DiagnosticsEngine::Note, note.text);
+        }
     }
 
     if (!quiet) {

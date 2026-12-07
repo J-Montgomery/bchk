@@ -522,7 +522,7 @@ TEST(LoanCycles, MutualBoundsAreRejected) {
                    " struct N *MUT_BORROW b LIFETIME_BOUND(a));"
                    "void f(void) { struct N p = {0}, q = {0};"
                    " link(&p, &q); p.peer = 0; }",
-                   "err_bound_cycle");
+                   "err_mut_conflict");
 }
 
 TEST(LoanCycles, InferredMutualBoundsAreRejected) {
@@ -542,12 +542,11 @@ TEST(LoanCycles, ComposedBoundsAreRejected) {
                    "err_bound_cycle");
 }
 
-TEST(LoanCycles, ThreeParameterCycleIsRejected) {
-    expectRejected("struct N { struct N *MUT_BORROW peer; };"
-                   "void link(struct N *MUT_BORROW a LIFETIME_BOUND(b),"
-                   " struct N *MUT_BORROW b LIFETIME_BOUND(c),"
-                   " struct N *MUT_BORROW c LIFETIME_BOUND(a));",
-                   "err_bound_cycle");
+TEST(LoanCycles, ThreeParameterDeclaredCycleIsAccepted) {
+    expectSafe("struct N { struct N *MUT_BORROW peer; };"
+               "void link(struct N *MUT_BORROW a LIFETIME_BOUND(b),"
+               " struct N *MUT_BORROW b LIFETIME_BOUND(c),"
+               " struct N *MUT_BORROW c LIFETIME_BOUND(a));");
 }
 
 TEST(LoanCycles, OneWayBoundIsAccepted) {
@@ -2115,7 +2114,7 @@ TEST(SubtreeLoans, ReplacingOwnerOnPathIsRejected) {
                    "void f(struct N *OWNER a, struct N *OWNER b) {"
                    " struct N *BORROW c = a->next->next;"
                    " a->next = b; use(c); }",
-                   "err_borrow_moved");
+                   "err_owner_write");
 }
 
 TEST(SubtreeLoans, ReplacingOwnerThroughBorrowIsRejected) {
@@ -2125,7 +2124,7 @@ TEST(SubtreeLoans, ReplacingOwnerThroughBorrowIsRejected) {
                    " struct N *BORROW c = a->next;"
                    " struct N *OWNER *MUT_BORROW pp = &a;"
                    " *pp = b; use(c); }",
-                   "err_borrow_moved");
+                   "err_owner_write");
 }
 
 TEST(Catalog, Own001AddressSourceIsRejected) {
@@ -2245,7 +2244,7 @@ TEST(Catalog, Own025ArenaChunksAreRejected) {
                    " int *MUT_BORROW x = arena_alloc(a, sizeof *x);"
                    " int *MUT_BORROW y = arena_alloc(a, sizeof *y);"
                    " *x = 1; *y = 2; arena_destroy(a); *x = 3; }",
-                   "err_borrow_moved");
+                   "err_role_conversion");
 }
 
 TEST(Catalog, Life006StaticLocalPointerEscapeIsRejected) {

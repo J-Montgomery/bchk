@@ -131,6 +131,15 @@
     X(enum_constant, 3)                                                        \
     X(typedef_type, 2)                                                         \
     X(lifetime_end, 2)                                                         \
+    X(value_region, 3)                                                         \
+    X(slot_region, 3)                                                          \
+    X(base_subset, 3)                                                          \
+    X(borrow_region, 3)                                                        \
+    X(region_live_at, 2)                                                       \
+    X(invalidates, 2)                                                          \
+    X(loan_place, 2)                                                           \
+    X(loan_kind, 2)                                                            \
+    X(loan_name, 2)                                                            \
     X(assume_init, 1)
 
 #define BCHK_DERIVED_RELATIONS(X)                                              \
@@ -195,8 +204,26 @@
     X(caller_moved_before, 2)                                                  \
     X(caller_moved_after, 2)                                                   \
     X(caller_move_source, 2)                                                   \
-    X(loan_live_shared, 3)                                                     \
-    X(loan_live_mutable, 3)                                                    \
+    X(subset, 3)                                                               \
+    X(region_requires, 3)                                                      \
+    X(loan_live_at, 2)                                                         \
+    X(drop_invalidates, 2)                                                     \
+    X(end_invalidates, 2)                                                      \
+    X(loan_issue_at, 2)                                                        \
+    X(loan_use_at, 2)                                                          \
+    X(named_loan_place, 1)                                                     \
+    X(loan_display_name, 2)                                                    \
+    X(fresh_borrow, 1)                                                         \
+    X(borrow_source, 1)                                                        \
+    X(loan_slot, 2)                                                            \
+    X(slot_backed_region, 1)                                                   \
+    X(region_invariant, 1)                                                     \
+    X(retained_region, 1)                                                      \
+    X(retained_at, 2)                                                          \
+    X(retained_loan, 1)                                                        \
+    X(retain_edge_inferred, 3)                                                 \
+    X(retain_path_inferred, 3)                                                 \
+    X(retain_cycle_inferred, 1)                                                \
     X(retained_shared, 2)                                                      \
     X(retained_mutable, 2)                                                     \
     X(unmoved_before, 2)                                                       \
@@ -247,8 +274,6 @@
     X(returned_place, 3)                                                       \
     X(owner_cast, 1)                                                           \
     X(mut_cast, 1)                                                             \
-    X(demand_shared, 3)                                                        \
-    X(demand_mutable, 3)                                                       \
     X(generation, 2)                                                           \
     X(stale_before, 2)                                                         \
     X(stale_after, 2)                                                          \

@@ -4,6 +4,38 @@
 
 using namespace test;
 
+namespace {
+
+Report analyzeSubset(const std::string &source) {
+    return analyzeSrcString(default_include_str + source, args, {}, "summary");
+}
+
+Report expectSafeSubset(const std::string &source) {
+    return expectSafe(analyzeSubset(source), source);
+}
+
+Report expectRejectedSubset(const std::string &source,
+                            const std::string &relation) {
+    return expectRejected(analyzeSubset(source), source, relation);
+}
+
+Report analyzeSubsetWithSystemSummaries(const std::string &source) {
+    return analyzeSrcString(default_include_str + source, args,
+                            systemSummaryPaths(), "system");
+}
+
+Report expectSafeSubsetSystem(const std::string &source) {
+    return expectSafe(analyzeSubsetWithSystemSummaries(source), source);
+}
+
+Report expectRejectedSubsetSystem(const std::string &source,
+                                  const std::string &relation) {
+    return expectRejected(analyzeSubsetWithSystemSummaries(source), source,
+                          relation);
+}
+
+} // namespace
+
 TEST(FlowInit, UninitializedPointerReadIsRejected) {
     expectRejected(
         "void f(void) { int *BORROW p; int *BORROW q = p; (void)q; }",
@@ -1292,4 +1324,589 @@ TEST(Catalog, Flow011TwoPointsPerElement) {
                "void free(void *OWNER p);"
                "void f(void) { int *OWNER p = alloc(4), *OWNER q = p;"
                "  free(q); }");
+}
+
+TEST(SubsetFlow, MutationAfterLastUseIsAccepted) {
+    expectSafeSubset("void f(void) {"
+                     "  int x = 0;"
+                     "  int *MUT_BORROW m = &x;"
+                     "  *m = 1;"
+                     "  x = 2;"
+                     "}");
+}
+
+TEST(SubsetFlow, MutationWithLaterUseIsRejected) {
+    expectRejectedSubset("void f(void) {"
+                         "  int x = 0;"
+                         "  int *MUT_BORROW m = &x;"
+                         "  *m = 1;"
+                         "  x = 2;"
+                         "  int v = *m;"
+                         "  (void)v;"
+                         "}",
+                         "err_mut_conflict");
+}
+
+TEST(SubsetFlow, ReadThenMutationIsAccepted) {
+    expectSafeSubset("void f(void) {"
+                     "  int x = 0;"
+                     "  int *BORROW b = &x;"
+                     "  int v = *b;"
+                     "  x = 1;"
+                     "  (void)v;"
+                     "}");
+}
+
+TEST(SubsetFlow, MutationUnderSharedBorrowIsRejected) {
+    expectRejectedSubset("void f(void) {"
+                         "  int x = 0;"
+                         "  int *BORROW b = &x;"
+                         "  x = 1;"
+                         "  (void)b;"
+                         "}",
+                         "err_mutated_borrow");
+}
+
+TEST(SubsetFlow, MutableBorrowConflictsWithSharedBorrow) {
+    expectRejectedSubset("void f(void) {"
+                         "  int x = 0;"
+                         "  int *BORROW b = &x;"
+                         "  int *MUT_BORROW m = &x;"
+                         "  (void)b;"
+                         "  (void)m;"
+                         "}",
+                         "err_mut_conflict");
+}
+
+TEST(SubsetFlow, SharedBorrowConflictsWithMutableBorrow) {
+    expectRejectedSubset("void f(void) {"
+                         "  int x = 0;"
+                         "  int *MUT_BORROW m = &x;"
+                         "  int *BORROW b = &x;"
+                         "  (void)b;"
+                         "  (void)m;"
+                         "}",
+                         "err_mut_conflict");
+}
+
+TEST(SubsetFlow, MoveOfBorrowedOwnerIsRejected) {
+    expectRejectedSubset("void f(void) {"
+                         "  int x = 0;"
+                         "  int *OWNER p = &x;"
+                         "  int *BORROW b = p;"
+                         "  int *OWNER q = p;"
+                         "  (void)b;"
+                         "  (void)q;"
+                         "}",
+                         "err_borrow_moved");
+}
+
+TEST(SubsetFlow, TwoSharedBorrowsAreAccepted) {
+    expectSafeSubset("void f(void) {"
+                     "  int x = 0;"
+                     "  int *BORROW b = &x;"
+                     "  int *BORROW c = &x;"
+                     "  (void)b;"
+                     "  (void)c;"
+                     "}");
+}
+
+TEST(SubsetFlow, ReplacingBorrowEndsLoan) {
+    expectSafeSubset("void f(void) {"
+                     "  int x = 0;"
+                     "  int *BORROW b = &x;"
+                     "  b = 0;"
+                     "  x = 1;"
+                     "  (void)b;"
+                     "}");
+}
+
+TEST(SubsetFlow, MutationBeforeBorrowIsAccepted) {
+    expectSafeSubset("void f(void) {"
+                     "  int x = 0;"
+                     "  x = 1;"
+                     "  int *BORROW b = &x;"
+                     "  (void)b;"
+                     "}");
+}
+
+TEST(SubsetFlow, OwnerMoveAfterLastBorrowUseIsAccepted) {
+    expectSafeSubset("void *OWNER alloc(unsigned long n);"
+                     "DESTROY void release(void *OWNER p);"
+                     "void f(void) {"
+                     "  void *OWNER p = alloc(1);"
+                     "  void *BORROW b = p;"
+                     "  (void)b;"
+                     "  void *OWNER q = p;"
+                     "  release(q);"
+                     "}");
+}
+
+TEST(SubsetFlow, UnionViewsOverlapForMutation) {
+    expectRejectedSubset("union U { int a; int b; };"
+                         "void f(void) {"
+                         "  union U u;"
+                         "  int *BORROW p = &u.a;"
+                         "  u.b = 1;"
+                         "  int v = *p;"
+                         "  (void)v;"
+                         "}",
+                         "err_mutated_borrow");
+}
+
+TEST(SubsetFlow, ShortBorrowThroughLongMutableBorrowIsRejected) {
+    expectRejectedSubset("int g;"
+                         "void f(void) {"
+                         "  int *BORROW keep = &g;"
+                         "  int *BORROW *MUT_BORROW dst = &keep;"
+                         "  { int x = 0; *dst = &x; }"
+                         "  int v = *keep;"
+                         "  (void)v;"
+                         "}",
+                         "err_uaf");
+}
+
+TEST(SubsetFlow, NestedSharedCopyIsAccepted) {
+    expectSafeSubset("void f(void) {"
+                     "  int x = 0;"
+                     "  int *BORROW b = &x;"
+                     "  int *BORROW *BORROW p = &b;"
+                     "  int *BORROW *BORROW q = p;"
+                     "  int v = **q;"
+                     "  (void)v;"
+                     "}");
+}
+
+TEST(SubsetFlow, NestedSharedBorrowReadIsAccepted) {
+    expectSafeSubset("void f(void) {"
+                     "  int x = 0;"
+                     "  int *BORROW b = &x;"
+                     "  int *BORROW *MUT_BORROW p = &b;"
+                     "  int v = **p;"
+                     "  (void)v;"
+                     "}");
+}
+
+TEST(SubsetFlow, NestedMutableBorrowReadIsAccepted) {
+    expectSafeSubset("void f(void) {"
+                     "  int x = 0;"
+                     "  int *MUT_BORROW m = &x;"
+                     "  int *MUT_BORROW *BORROW p = &m;"
+                     "  int v = **p;"
+                     "  (void)v;"
+                     "}");
+}
+
+TEST(SubsetFlow, NestedRoleWriteThroughInnerMutableUnderSharedIsRejected) {
+    expectRejectedSubset("void a(int *MUT_BORROW *BORROW p) { **p = 1; }",
+                         "err_mutated_borrow");
+}
+
+TEST(SubsetFlow, NestedRoleMoveInnerOwnerUnderSharedIsRejected) {
+    expectRejectedSubset("void b(int *OWNER *BORROW p) {"
+                         "  int *OWNER q = *p;"
+                         "  (void)q;"
+                         "}",
+                         "err_mut_conflict");
+}
+
+TEST(SubsetFlow, NestedRoleWriteThroughMutableBorrowOfMutableBorrowIsAccepted) {
+    expectSafeSubset("void c(int *MUT_BORROW *MUT_BORROW p) { **p = 1; }");
+}
+
+TEST(SubsetFlow, RoleConversionMutableToBorrowIsAccepted) {
+    expectSafeSubset("void f(void) {"
+                     "  int x = 0;"
+                     "  int *MUT_BORROW m = &x;"
+                     "  int *BORROW b = m;"
+                     "  int v = *b;"
+                     "  (void)v;"
+                     "}");
+}
+
+TEST(SubsetFlow, RoleConversionSharedToMutableIsRejected) {
+    expectRejectedSubset("void f(void) {"
+                         "  int x = 0;"
+                         "  int *BORROW b = &x;"
+                         "  int *MUT_BORROW m = b;"
+                         "  int v = *m;"
+                         "  (void)v;"
+                         "}",
+                         "err_role_conversion");
+}
+
+TEST(SubsetFlow, RoleConversionSharedToOwnerIsRejected) {
+    expectRejectedSubset("void f(void) {"
+                         "  int x = 0;"
+                         "  int *BORROW b = &x;"
+                         "  int *OWNER p = b;"
+                         "  (void)p;"
+                         "}",
+                         "err_role_conversion");
+}
+
+TEST(SubsetFlow, RoleConversionCastOwnerToBorrowIsAccepted) {
+    expectSafeSubset("void *OWNER alloc(unsigned long n);"
+                     "DESTROY void release(void *OWNER p);"
+                     "void f(void) {"
+                     " int *OWNER o = alloc(4);"
+                     " int *BORROW b = (int *BORROW)o;"
+                     " int v = *b;"
+                     " (void)v;"
+                     " release(o);"
+                     "}");
+}
+
+TEST(SubsetFlow, OwnerParameterRejectsBorrow) {
+    expectRejectedSubset("void take(int *OWNER p);"
+                         "void f(int *BORROW q) { take(q); }",
+                         "err_role_conversion");
+}
+
+TEST(SubsetFlow, WeakerMutableToSharedArgumentIsAccepted) {
+    expectSafeSubset("void take(int *BORROW p);"
+                     "void f(int *MUT_BORROW q) { take(q); }");
+}
+
+TEST(SubsetFlow, RetainedBorrowMustOutliveCaller) {
+    expectRejectedSubset(
+        "void keep(int *BORROW p) RETAIN(p);"
+        "void f(void) { for (int i = 0; i < 1; i++)"
+        " { int x = 0; keep(&x); } }",
+        "err_retain_short");
+}
+
+TEST(SubsetFlow, RetainedSharedBorrowBlocksLaterWrite) {
+    expectRejectedSubset("void keep(int *BORROW p) RETAIN(p);"
+                         "void f(void) { int x = 0; keep(&x); x = 1; }",
+                         "err_mutated_borrow");
+}
+
+TEST(SubsetFlow, RetainedMutableBorrowBlocksLaterWrite) {
+    expectRejectedSubset("void keep(int *MUT_BORROW p) RETAIN(p);"
+                         "void f(void) { int x = 0; keep(&x); x = 1; }",
+                         "err_mut_conflict");
+}
+
+TEST(SubsetFlow, RetainedMutableBorrowBlocksLaterRead) {
+    expectRejectedSubset("void keep(int *MUT_BORROW p) RETAIN(p);"
+                         "void f(void) { int x = 0; keep(&x);"
+                         " int v = x; (void)v; }",
+                         "err_mut_conflict");
+}
+
+TEST(SubsetFlow, NonEscapingMutableReborrowKeepsParent) {
+    expectSafeSubset("void use(int *MUT_BORROW p);"
+                     "void f(void) { int x = 0; int *MUT_BORROW a = &x;"
+                     " use(a); *a = 1; }");
+}
+
+TEST(SubsetFlow, EscapingMutableReborrowMovesParent) {
+    expectRejectedSubset(
+        "int *MUT_BORROW reborrow(int *MUT_BORROW p"
+        " LIFETIME_BOUND(return));"
+        "void f(void) { int x = 0; int *MUT_BORROW a = &x;"
+        " int *MUT_BORROW r = reborrow(a); *a = 1; (void)r; }",
+        "err_use_after_move");
+}
+
+TEST(SubsetFlow, OutTargetUseWithinLifetimeIsAccepted) {
+    expectSafeSubset(
+        "void keep(int *BORROW p LIFETIME_BOUND(out),"
+        " int *BORROW *MUT_BORROW out);"
+        "void f(void) { int x = 0; int *BORROW r = 0;"
+        " keep(&x, &r); int v = *r; (void)v; }");
+}
+
+TEST(SubsetFlow, OutTargetEscapeIsRejected) {
+    expectRejectedSubset(
+        "void keep(int *BORROW p LIFETIME_BOUND(out),"
+        " int *BORROW *MUT_BORROW out);"
+        "void f(void) { int *BORROW r = 0;"
+        " { int x = 0; keep(&x, &r); } int v = *r; (void)v; }",
+        "err_uaf");
+}
+
+TEST(SubsetFlow, ResultUseWithinLifetimeIsAccepted) {
+    expectSafeSubset(
+        "int *BORROW get(int *BORROW p LIFETIME_BOUND(return));"
+        "void f(void) { int x = 0; int *BORROW r = get(&x);"
+        " int v = *r; (void)v; }");
+}
+
+TEST(SubsetFlow, ResultEscapeIsRejected) {
+    expectRejectedSubset(
+        "int *BORROW get(int *BORROW p LIFETIME_BOUND(return));"
+        "void f(void) { int *BORROW r = 0;"
+        " { int x = 0; r = get(&x); } int v = *r; (void)v; }",
+        "err_uaf");
+}
+
+TEST(SubsetFlow, BorrowedResultNeedsSource) {
+    expectRejectedSubset(
+        "int *BORROW pick2(int *BORROW a);"
+        "void f(void) { int x = 0; int *BORROW r = pick2(&x); (void)r; }",
+        "err_unbound_ptr");
+    expectSafeSubset(
+        "int *BORROW pick2(int *BORROW a LIFETIME_BOUND(return));"
+        "void f(void) { int x = 0; int *BORROW r = pick2(&x); (void)r; }");
+    expectSafeSubset("int g;"
+                     "GLOBALS(returns(g)) int *BORROW cur(void);"
+                     "void f(void) { int *BORROW r = cur(); (void)r; }");
+}
+
+TEST(SubsetFlow, MutualBoundsConflictAtUse) {
+    expectRejectedSubset(
+        "struct N { struct N *MUT_BORROW peer; };"
+        "void link(struct N *MUT_BORROW a LIFETIME_BOUND(b),"
+        " struct N *MUT_BORROW b LIFETIME_BOUND(a));"
+        "void f(void) { struct N p = {0}, q = {0};"
+        " link(&p, &q); p.peer = 0; }",
+        "err_mut_conflict");
+}
+
+TEST(SubsetFlow, InferredMutualBoundsConflictAtUse) {
+    expectRejectedSubset(
+        "struct N { struct N *MUT_BORROW peer; };"
+        "void link(struct N *MUT_BORROW a, struct N *MUT_BORROW b) {"
+        " a->peer = b; b->peer = a; }"
+        "void f(void) { struct N p = {0}, q = {0};"
+        " link(&p, &q); p.peer = 0; }",
+        "err_mut_conflict");
+}
+
+TEST(SubsetFlow, OneWayBoundIsAccepted) {
+    expectSafeSubset(
+        "struct N { struct N *MUT_BORROW peer; };"
+        "void push(struct N *MUT_BORROW v,"
+        " struct N *MUT_BORROW item LIFETIME_BOUND(v));"
+        "void set(int *MUT_BORROW a,"
+        " int *MUT_BORROW b LIFETIME_BOUND(a),"
+        " int *MUT_BORROW c LIFETIME_BOUND(a));");
+}
+
+TEST(SubsetFlow, DeclaredCycleWithoutCallIsAccepted) {
+    expectSafeSubset(
+        "struct N { struct N *MUT_BORROW peer; };"
+        "void link(struct N *MUT_BORROW a LIFETIME_BOUND(b),"
+        " struct N *MUT_BORROW b LIFETIME_BOUND(c),"
+        " struct N *MUT_BORROW c LIFETIME_BOUND(a));");
+}
+
+TEST(SubsetFlow, LoopCallLeavesDanglingLoan) {
+    expectRejectedSubset(
+        "struct Vec { int *BORROW items[4]; int n; };"
+        "void push(struct Vec *MUT_BORROW v,"
+        " int *BORROW item LIFETIME_BOUND(v));"
+        "void f(struct Vec *MUT_BORROW v, int n) {"
+        " for (int i = 0; i < n; i++) { int x = i; push(v, &x); }"
+        " int y = *v->items[0]; (void)y; }",
+        "err_dangling_borrow");
+}
+
+TEST(SubsetFlow, ClearedLoanBeforeReturnIsAccepted) {
+    expectSafeSubset(
+        "struct Vec { int *BORROW items[4]; int n; };"
+        "void push(struct Vec *MUT_BORROW v,"
+        " int *BORROW item LIFETIME_BOUND(v));"
+        "void f(struct Vec *MUT_BORROW v) { int x = 0;"
+        " push(v, &x); int y = *v->items[0]; (void)y; v = 0; }");
+    expectSafeSubset(
+        "struct Vec { int *BORROW items[4]; int n; };"
+        "void push(struct Vec *MUT_BORROW v,"
+        " int *BORROW item LIFETIME_BOUND(v));"
+        "void f(void) { struct Vec w = {0}; int x = 0;"
+        " push(&w, &x); }");
+}
+
+TEST(SubsetFlow, GlobalLifetimeBoundAcceptsGlobalSource) {
+    expectSafeSubset(
+        "int *BORROW g_last;"
+        "void cache(int *BORROW p LIFETIME_BOUND(g_last))"
+        " { g_last = p; }"
+        "int s;"
+        "void ok(void) { cache(&s); }");
+}
+
+TEST(SubsetFlow, GlobalLifetimeBoundClearedBeforeUse) {
+    expectSafeSubset(
+        "int *BORROW g_last;"
+        "void cache(int *BORROW p LIFETIME_BOUND(g_last))"
+        " { g_last = p; }"
+        "void reset(void) { int x = 0; cache(&x); g_last = 0; }");
+}
+
+TEST(SubsetFlow, GlobalLifetimeBoundLocalSourceEscapes) {
+    expectRejectedSubset(
+        "int *BORROW g_last;"
+        "void cache(int *BORROW p LIFETIME_BOUND(g_last))"
+        " { g_last = p; }"
+        "void bad(void) { int x = 0; cache(&x); }",
+        "err_dangling_borrow");
+}
+
+TEST(SubsetFlow, AggregateOwnerFieldCopyMovesSource) {
+    expectRejectedSubset(
+        "void *OWNER alloc(unsigned long n);"
+        "DESTROY void release(void *OWNER p);"
+        "struct S { int *OWNER p; int *BORROW q; int n; };"
+        "void f(void) { int y = 0;"
+        " struct S a = { alloc(1), &y, 0 };"
+        " struct S b = a; int *BORROW r = a.p;"
+        " (void)b; (void)r; release(b.p); }",
+        "err_use_after_move");
+}
+
+TEST(SubsetFlow, AggregateNonOwnerFieldCopyKeepsSourceReadable) {
+    expectSafeSubset(
+        "void *OWNER alloc(unsigned long n);"
+        "DESTROY void release(void *OWNER p);"
+        "struct S { int *OWNER p; int *BORROW q; int n; };"
+        "void f(void) { int y = 0;"
+        " struct S a = { alloc(1), &y, 1 };"
+        " struct S b = a; int k = a.n; int *BORROW r = a.q;"
+        " (void)k; (void)r; release(b.p); }");
+}
+
+TEST(SubsetFlow, AggregateFieldCopyCarriesOnlyField) {
+    expectSafeSubset(
+        "struct In { int *BORROW r; };"
+        "struct S { int *BORROW q; struct In in; };"
+        "void f(struct S *MUT_BORROW s, struct S *MUT_BORROW t) {"
+        " int *BORROW x = s->q; t->in = s->in; (void)x; }");
+}
+
+TEST(SubsetFlow, AggregateMixedRoleCopyMovesMutableBorrow) {
+    expectSafeSubset(
+        "struct M { int *BORROW q; int *MUT_BORROW m; };"
+        "void f(void) { int x = 0; int y = 0;"
+        " struct M a = { &x, &y }; struct M b = a;"
+        " *b.m = 1; int *BORROW r = a.q; (void)b; (void)r; }");
+}
+
+TEST(SubsetFlow, AggregateSelfAssignmentIsAccepted) {
+    expectSafeSubset("struct S { int *BORROW p; };"
+                     "void f(void) { int x = 0; struct S s = { &x };"
+                     " s = s; int *BORROW q = s.p; (void)q; }");
+}
+
+TEST(SubsetFlow, AggregateStoreAfterCopyReplacesLoan) {
+    expectSafeSubset(
+        "struct P { int *BORROW a; int *BORROW b; };"
+        "int g;"
+        "void f(void) { struct P s;"
+        " { int x = 0; struct P t = { &x, &g }; s = t;"
+        " s.a = &g; } int v = *s.a; (void)v; }");
+}
+
+TEST(SubsetFlow, DynamicLoanStaticWriteIsRejected) {
+    expectRejectedSubset(
+        "void f(int i) { int a[4] = {0};"
+        " int *BORROW p = &a[i]; a[1] = 1;"
+        " int v = *p; (void)v; }",
+        "err_mutated_borrow");
+}
+
+TEST(SubsetFlow, StaticLoanDynamicWriteIsRejected) {
+    expectRejectedSubset(
+        "void f(int i) { int a[4] = {0};"
+        " int *BORROW p = &a[1]; a[i] = 1;"
+        " int v = *p; (void)v; }",
+        "err_mutated_borrow");
+}
+
+TEST(SubsetFlow, DistinctConstantIndexesAreDisjoint) {
+    expectSafeSubset("void f(void) { int a[4] = {0};"
+                     " int *BORROW p = &a[1]; a[2] = 1;"
+                     " int v = *p; (void)v; }");
+}
+
+TEST(SubsetFlow, MutableBorrowFieldMustBeRestoredAtExit) {
+    expectRejectedSubset(
+        "struct S { int *OWNER p; };"
+        "int *OWNER take(struct S *MUT_BORROW s) { return s->p; }",
+        "err_borrow_moved");
+}
+
+TEST(SubsetFlow, RestoringMutableBorrowFieldIsAccepted) {
+    expectSafeSubset(
+        "struct S { int *OWNER p; };"
+        "int *OWNER swap(struct S *MUT_BORROW s, int *OWNER n) {"
+        " int *OWNER old = s->p; s->p = n; return old; }");
+}
+
+TEST(SubsetFlow, LifetimeEndInvalidatesLiveBorrow) {
+    expectRejectedSubset(
+        "void f(void) { int *BORROW b = 0;"
+        " { int x = 0; b = &x; } int v = *b; (void)v; }",
+        "err_dangling_borrow");
+}
+
+TEST(SubsetFlow, MutableLifetimeEndInvalidatesLiveBorrow) {
+    expectRejectedSubset(
+        "void f(void) { int *MUT_BORROW b = 0;"
+        " { int x = 0; b = &x; } *b = 1; }",
+        "err_dangling_borrow");
+}
+
+TEST(SubsetFlow, DropInvalidatesLiveSharedBorrow) {
+    expectRejectedSubset(
+        "void *OWNER alloc(unsigned long n);"
+        "DESTROY void release(void *OWNER p);"
+        "void f(void) { int *OWNER o = alloc(4);"
+        " int *BORROW b = o; release(o); int v = *b; (void)v; }",
+        "err_freed_borrow");
+}
+
+TEST(SubsetFlow, DropInvalidatesLiveMutableBorrow) {
+    expectRejectedSubset(
+        "void *OWNER alloc(unsigned long n);"
+        "DESTROY void release(void *OWNER p);"
+        "void f(void) { int *OWNER o = alloc(4);"
+        " int *MUT_BORROW b = (int *MUT_BORROW)o;"
+        " release(o); *b = 1; }",
+        "err_freed_borrow");
+}
+
+TEST(SubsetFlow, ZeroFillOwnerInvalidatesBorrow) {
+    expectRejectedSubsetSystem(
+        "#include <string.h>\n"
+        "void *OWNER alloc(unsigned long n);"
+        "struct S { int *OWNER p; };"
+        "void f(void) { int *OWNER o = alloc(4);"
+        " int *BORROW b = o; struct S s = {o};"
+        " memset(&s, 0, sizeof s); int v = *b; (void)v; }",
+        "err_freed_borrow");
+}
+
+TEST(SubsetFlow, ZeroFillBorrowFieldDoesNotConflict) {
+    expectSafeSubsetSystem(
+        "#include <string.h>\n"
+        "struct S { int *BORROW p; };"
+        "void f(void) { int x = 0; struct S s = { &x };"
+        " memset(&s, 0, sizeof s); x = 1; }");
+}
+
+TEST(SubsetFlow, ByteCopyPointerFreeIsAccepted) {
+    expectSafeSubsetSystem(
+        "#include <string.h>\n"
+        "void f(void) { char a[8]; char b[8];"
+        " memcpy(a, b, sizeof a); }");
+}
+
+TEST(SubsetFlow, ByteCopyPointerBearingIsRejected) {
+    expectRejectedSubsetSystem(
+        "#include <string.h>\n"
+        "struct S { int *BORROW p; };"
+        "void f(void) { struct S a; struct S b;"
+        " memcpy(&a, &b, sizeof a); }",
+        "err_byte_copy");
+}
+
+TEST(SubsetFlow, ByteCopyMismatchedElementTypeIsRejected) {
+    expectRejectedSubsetSystem(
+        "#include <string.h>\n"
+        "void f(void) { int a[4]; float b[4];"
+        " memcpy(a, b, sizeof a); }",
+        "err_byte_copy");
 }

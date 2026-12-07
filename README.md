@@ -37,7 +37,7 @@ It does not require using a new compiler or a special runtime, like more powerfu
 
 ## Using **bchk**
 
-**bchk** implements a borrowchecking model that is similar to [Rust's NLL](https://rust-lang.github.io/rfcs/2094-nll.html) and actually uses a datalog backend similar to polonius. However, **bchk** doesn't currently support `Send` or `Sync` equivalents in C. 
+**bchk** implements a borrowchecking model that is similar to [Rust's NLL](https://rust-lang.github.io/rfcs/2094-nll.html) and actually uses a datalog backend similar to polonius. However, **bchk** doesn't currently support `Send` or `Sync` equivalents in C.
 
 There are 3 macros that must be used to annotate all of the pointers in your program:
 

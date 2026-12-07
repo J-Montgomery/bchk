@@ -80,6 +80,11 @@ struct ExtractedFactSet {
     std::unordered_set<std::string> defined;
 };
 
+struct ErrorNote {
+    SrcLoc loc;
+    std::string text;
+};
+
 struct Error {
     std::string relation;
     size_t arity;
@@ -87,6 +92,7 @@ struct Error {
     std::string text;
     SrcLoc loc;
     bool warning;
+    std::vector<ErrorNote> notes;
 };
 
 struct Report {
@@ -97,6 +103,8 @@ struct Report {
 
 void loadRelations(Database &db, Facts facts);
 void buildErrorRules(Database &db, Interner &);
+void buildSubsetRules(Database &db, Interner &);
+void filterKilledErrors(Report &report, const Database &db);
 } // namespace bchk
 
 #endif

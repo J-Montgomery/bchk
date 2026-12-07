@@ -342,7 +342,7 @@ TEST(DocEdgeCases, BC_OWN_006_UseAfterMove) {
 TEST(DocEdgeCases, BC_OWN_007_ChainedAssignment) {
     expectRejected("int *OWNER a; int *OWNER b;"
                    "void f(void) { a = b = malloc(4); free(a); free(b); }",
-                   "err_uaf", doc_include_str, true);
+                   "err_global_poststate", doc_include_str, true);
 }
 
 TEST(DocEdgeCases, BC_OWN_008_AssignmentInsideCondition) {
@@ -498,7 +498,7 @@ TEST(DocEdgeCases, BC_LOAN_025_MutualBounds) {
                    " struct N *MUT_BORROW b LIFETIME_BOUND(a));"
                    "void f(void) { struct N p = {0}, q = {0};"
                    " link(&p, &q); p.peer = 0; }",
-                   "err_bound_cycle", doc_include_str, true);
+                   "err_mut_conflict", doc_include_str, true);
 }
 
 TEST(DocEdgeCases, BC_LOAN_030_BoundedCallInLoop) {
@@ -1359,7 +1359,7 @@ TEST(DocEdgeCases, BC_LIFE_008_Automaticcompoundliteral) {
     if (c) p = (int[]){1, 2};
     return *p;
 }
-)src", {"err_uaf", "err_uaf"}},
+)src", {"err_uaf", "err_uaf", "err_dangling_borrow"}},
         {R"src(int *BORROW g(void) { return (int[]){1, 2, 3}; }
 )src", {"err_dangling_ret"}},
     });
@@ -1374,12 +1374,12 @@ TEST(DocEdgeCases, BC_LIFE_010_Temporarywithanarraymember) {
         {R"src(struct S@ { int a[2]; };
 struct S@ mk(void);
 int f(void) { int *BORROW p = mk().a; return *p; }
-)src", {"err_uaf", "err_uaf"}},
+)src", {"err_uaf", "err_uaf", "err_dangling_borrow"}},
         {R"src(struct S@ { int a[2]; };
 int g(struct S@ s1, struct S@ s2, int c) {
     int *BORROW p = (c ? s1 : s2).a; return p[0];
 }
-)src", {"err_uaf"}},
+)src", {"err_uaf", "err_dangling_borrow"}},
     });
 }
 
@@ -1477,7 +1477,7 @@ void f(struct Arena *OWNER a) {
     arena_destroy(a);
     *x = 3;
 }
-)src", "err_borrow_moved", doc_include_str, true);
+)src", "err_role_conversion", doc_include_str, true);
 }
 
 TEST(DocEdgeCases, BC_LOAN_002_Arraytopointerdecay) {

@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <format>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -412,6 +413,75 @@ void collectErrors(Report &report, const std::string &rel_name,
     }
 }
 
+static void attachLoanNotes(Report &report, const Database &db,
+                            const PointSourceMap &point_loc) {
+    std::unordered_map<Sym, std::vector<Sym>> live_by_point;
+    for (const auto &row : db.loan_live_at.peek()) {
+        live_by_point[row[1]].push_back(row[0]);
+    }
+    std::unordered_map<Sym, std::vector<Sym>> names_by_loan;
+    for (const auto &row : db.loan_name.peek()) {
+        names_by_loan[row[0]].push_back(row[1]);
+    }
+    std::unordered_map<Sym, std::vector<Sym>> issues_by_loan;
+    for (const auto &row : db.loan_issue_at.peek()) {
+        issues_by_loan[row[0]].push_back(row[1]);
+    }
+    std::unordered_map<Sym, std::vector<Sym>> uses_by_loan;
+    for (const auto &row : db.loan_use_at.peek()) {
+        uses_by_loan[row[0]].push_back(row[1]);
+    }
+
+    const auto add_note = [&](Error &err, Sym point, std::string_view text) {
+        const auto found = point_loc.find(point);
+        if (found == point_loc.end()) {
+            return;
+        }
+        for (const ErrorNote &note : err.notes) {
+            if (note.loc == found->second && note.text == text) {
+                return;
+            }
+        }
+        err.notes.push_back({found->second, std::string(text)});
+    };
+
+    for (Error &err : report.errors) {
+        if (err.arity < 2) {
+            continue;
+        }
+        const Sym point = err.columns[0];
+        const Sym name = err.columns[1];
+        const auto live = live_by_point.find(point);
+        if (live == live_by_point.end()) {
+            continue;
+        }
+        for (const Sym loan : live->second) {
+            const auto names = names_by_loan.find(loan);
+            if (names == names_by_loan.end()) {
+                continue;
+            }
+            if (std::find(names->second.begin(), names->second.end(), name) ==
+                names->second.end()) {
+                continue;
+            }
+            const auto issues = issues_by_loan.find(loan);
+            if (issues != issues_by_loan.end()) {
+                for (const Sym issue : issues->second) {
+                    add_note(err, issue, "loan issued here");
+                }
+            }
+            const auto uses = uses_by_loan.find(loan);
+            if (uses != uses_by_loan.end()) {
+                for (const Sym use : uses->second) {
+                    if (use != point) {
+                        add_note(err, use, "loan used here");
+                    }
+                }
+            }
+        }
+    }
+}
+
 // NOLINTBEGIN(clang-diagnostic-unused-parameter)
 Report collectReport(const Database &db, const Interner &interner,
                      const PointSourceMap &point_loc,
@@ -455,11 +525,13 @@ Report collectReport(const Database &db, const Interner &interner,
 #undef COLLECT_ERRS
 #undef COLLECT_NAMED_ERR
 
+    attachLoanNotes(report, db, point_loc);
     return report;
 }
 
 void buildRules(Database &db, Interner &interner) {
     buildErrorRules(db, interner);
+    buildSubsetRules(db, interner);
 }
 
 } // anonymous namespace
@@ -470,7 +542,10 @@ bchk::Report analyzeFacts(Database &db, bchk::ExtractedFactSet &fact_set,
     buildRules(db, fact_set.interner);
     db.query.solve();
 
-    return collectReport(db, fact_set.interner, fact_set.point_loc, disabled);
+    Report report =
+        collectReport(db, fact_set.interner, fact_set.point_loc, disabled);
+    filterKilledErrors(report, db);
+    return report;
 }
 
 // NOLINTNEXTLINE(clang-diagnostic-unused-parameter)

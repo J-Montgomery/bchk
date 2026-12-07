@@ -413,6 +413,8 @@ class FactExtractorVisitor
     Sym freshValue(std::string_view kind);
     Sym unknownValue(Sym point);
     void emitValueType(Sym value, clang::QualType type);
+    void emitValueRegions(Sym value, clang::QualType type);
+    void emitSlotRegions(Sym place, clang::QualType type);
     void emitStore(Sym point, Sym place, Sym value);
     void emitLoad(Sym point, Sym place, Sym value);
     void emitBind(Sym point, Sym place, Sym value);
@@ -468,6 +470,8 @@ class FactExtractorVisitor
     std::unordered_map<const clang::Expr *, Sym> temporary_places;
     std::unordered_map<std::string, Sym> child_places;
     std::unordered_map<Sym, clang::QualType> place_types;
+    std::unordered_map<Sym, std::vector<Sym>> slot_regions;
+    std::unordered_map<Sym, std::vector<Sym>> value_regions;
     std::unordered_map<const clang::CompoundLiteralExpr *, Sym> compound_places;
     std::unordered_map<const clang::StringLiteral *, Sym> string_places;
     std::unordered_map<const VarDecl *, Sym> global_entries;
@@ -769,6 +773,7 @@ void FactExtractorVisitor::handleFunction(const FunctionDecl *fd) {
     facts.decl_written_type.push_back({ret, typeSym(return_type)});
     facts.decl_adjusted_type.push_back({ret, typeSym(return_type)});
     emitTypeEntity(ret, return_type, point, "return", fd->getTypeSourceInfo());
+    emitSlotRegions(ret, return_type);
 
     for (unsigned i = 0; i < fd->getNumParams(); ++i) {
         const clang::ParmVarDecl *param = fd->getParamDecl(i);
@@ -1020,6 +1025,7 @@ Sym FactExtractorVisitor::placeForVar(const VarDecl *vd) {
 
     facts.place_type.push_back({place, typeSym(vd->getType())});
     place_types[place] = vd->getType();
+    emitSlotRegions(place, vd->getType());
     facts.place_name.push_back({place, interner.intern(display)});
     facts.place_storage.push_back({place, interner.intern(storageName(vd))});
     const Sym point = declPoint(vd, "decl");
@@ -2527,6 +2533,7 @@ Sym FactExtractorVisitor::pointerPlace(Sym base, clang::QualType pointee) {
         if (!pointee.isNull()) {
             place_types[found->second] = pointee;
             facts.place_type.push_back({found->second, typeSym(pointee)});
+            emitSlotRegions(found->second, pointee);
         }
         return found->second;
     }
@@ -2543,6 +2550,7 @@ Sym FactExtractorVisitor::pointerPlace(Sym base, clang::QualType pointee) {
     if (!pointee.isNull()) {
         place_types[child] = pointee;
         facts.place_type.push_back({child, typeSym(pointee)});
+        emitSlotRegions(child, pointee);
     }
     return child;
 }
@@ -2564,6 +2572,7 @@ Sym FactExtractorVisitor::fieldPlace(Sym base, const clang::FieldDecl *fd) {
     facts.place_field.push_back({child, base, field});
     place_types[child] = fd->getType();
     facts.place_type.push_back({child, typeSym(fd->getType())});
+    emitSlotRegions(child, fd->getType());
     facts.place_name.push_back(
         {child, interner.intern(std::string(interner.lookup(field)))});
     return child;
@@ -2617,6 +2626,7 @@ Sym FactExtractorVisitor::indexPlace(Sym base, std::string_view index,
         if (!element_type.isNull()) {
             place_types[found->second] = element_type;
             facts.place_type.push_back({found->second, typeSym(element_type)});
+            emitSlotRegions(found->second, element_type);
         }
         return found->second;
     }
@@ -2627,6 +2637,7 @@ Sym FactExtractorVisitor::indexPlace(Sym base, std::string_view index,
         {child, base, interner.intern(std::string(index))});
     place_types[child] = element_type;
     facts.place_type.push_back({child, typeSym(element_type)});
+    emitSlotRegions(child, element_type);
     facts.place_name.push_back({child, interner.intern(std::string(index))});
     return child;
 }
@@ -2640,6 +2651,8 @@ Sym FactExtractorVisitor::stringPlace(const clang::StringLiteral *lit) {
         interner.freshen("literal:string:" + std::to_string(++place_seq));
     string_places[lit] = place;
     facts.place_storage.push_back({place, interner.intern("literal")});
+    facts.place_name.push_back(
+        {place, interner.intern(lit->getBytes().str())});
     facts.place_type.push_back({place, typeSym(lit->getType())});
     place_types[place] = lit->getType();
     return place;
@@ -2659,6 +2672,7 @@ Sym FactExtractorVisitor::compoundPlace(const clang::CompoundLiteralExpr *lit) {
     facts.place_name.push_back(
         {place, interner.intern("compound literal")});
     place_types[place] = lit->getType();
+    emitSlotRegions(place, lit->getType());
     const Points points = mintPoints(lit);
     emitTypeEntity(place, lit->getType(), points.start, "");
     emitInitializer(place, lit->getType(), lit->getInitializer(), points.start,
@@ -2681,6 +2695,7 @@ Sym FactExtractorVisitor::temporaryPlace(clang::QualType type,
     facts.place_type.push_back({place, typeSym(type)});
     facts.place_name.push_back({place, interner.intern("temporary")});
     place_types[place] = type;
+    emitSlotRegions(place, type);
     recordLoc(place, expr->getSourceRange());
     pending_temps.push_back(place);
     return place;
@@ -3196,6 +3211,8 @@ void FactExtractorVisitor::emitRecordCallFieldValues(Sym destination,
     const clang::QualType canonical = type.getCanonicalType();
     if (canonical->isPointerType() || canonical->isNullPtrType()) {
         const Sym value = freshValue("call-field");
+        emitValueType(value, canonical);
+        emitValueRegions(value, canonical);
         facts.value_call.push_back({value, invocation});
         if (bind) {
             emitBind(point, destination, value);
@@ -3455,6 +3472,8 @@ void FactExtractorVisitor::emitAggregateTransfer(Sym destination, Sym source,
     const clang::QualType canonical = type.getCanonicalType();
     if (canonical->isPointerType() || canonical->isNullPtrType()) {
         const Sym value = freshValue("copy");
+        emitValueType(value, canonical);
+        emitValueRegions(value, canonical);
         emitLoad(point, source, value);
         if (destination != source) {
             if (bind) {
@@ -3669,6 +3688,105 @@ void FactExtractorVisitor::emitValueType(Sym value, clang::QualType type) {
         return;
     }
     facts.value_type.push_back({value, typeSym(type)});
+}
+
+namespace {
+
+template <typename Fn>
+void forEachPointerLevel(clang::QualType type, Fn &&fn) {
+    unsigned level = 0;
+    clang::QualType current = type;
+    for (unsigned guard = 0; guard < 64 && !current.isNull(); ++guard) {
+        if (const auto *attributed =
+                current->getAs<clang::AttributedType>()) {
+            current = attributed->getModifiedType();
+            continue;
+        }
+        if (const auto *alias = current->getAs<clang::TypedefType>()) {
+            current = alias->getDecl()->getUnderlyingType();
+            continue;
+        }
+        if (const auto *elaborated =
+                current->getAs<clang::ElaboratedType>()) {
+            current = elaborated->getNamedType();
+            continue;
+        }
+        if (const auto *paren = current->getAs<clang::ParenType>()) {
+            current = paren->getInnerType();
+            continue;
+        }
+        if (const auto *automatic = current->getAs<clang::AutoType>()) {
+            current = automatic->getDeducedType();
+            continue;
+        }
+        if (const auto *type_of = current->getAs<clang::TypeOfType>()) {
+            current = type_of->getUnmodifiedType();
+            continue;
+        }
+        if (const auto *type_of_expr =
+                current->getAs<clang::TypeOfExprType>()) {
+            const clang::Expr *underlying = type_of_expr->getUnderlyingExpr();
+            if (underlying == nullptr) {
+                return;
+            }
+            current = underlying->getType();
+            continue;
+        }
+        if (const auto *decayed = current->getAs<clang::DecayedType>()) {
+            fn(level);
+            current = decayed->getPointeeType();
+            ++level;
+            continue;
+        }
+        if (const auto *pointer = current->getAs<clang::PointerType>()) {
+            if (pointer->getPointeeType()->isFunctionType()) {
+                return;
+            }
+            fn(level);
+            current = pointer->getPointeeType();
+            ++level;
+            continue;
+        }
+        break;
+    }
+}
+
+} // namespace
+
+void FactExtractorVisitor::emitValueRegions(Sym value, clang::QualType type) {
+    if (value < 0 || type.isNull()) {
+        return;
+    }
+    auto &regions = value_regions[value];
+    forEachPointerLevel(type, [&](unsigned level) {
+        while (regions.size() <= level) {
+            const Sym region = interner.freshen(
+                "region:value:" + std::to_string(value) + ":" +
+                std::to_string(regions.size()));
+            regions.push_back(region);
+            const Sym index =
+                interner.intern("level:" + std::to_string(regions.size() - 1));
+            facts.value_region.push_back({value, index, region});
+        }
+    });
+}
+
+void FactExtractorVisitor::emitSlotRegions(Sym place, clang::QualType type) {
+    if (place < 0 || type.isNull()) {
+        return;
+    }
+    auto &regions = slot_regions[place];
+    forEachPointerLevel(type, [&](unsigned level) {
+        while (regions.size() <= level) {
+            const Sym region = interner.freshen(
+                "region:slot:" + std::to_string(place) + ":" +
+                std::to_string(regions.size()));
+            regions.push_back(region);
+            const Sym index =
+                interner.intern("level:" + std::to_string(regions.size() - 1));
+            facts.slot_region.push_back({place, index, region});
+        }
+    });
 }
 
 void FactExtractorVisitor::emitBind(Sym point, Sym place, Sym value) {
@@ -4527,6 +4645,7 @@ Sym FactExtractorVisitor::decodeExpr(const clang::Expr *expr,
     // These are reported when we decode the expression, so ignore it here
     if (!expr->containsErrors()) {
         emitValueType(value, expr->getType());
+        emitValueRegions(value, expr->getType());
     }
     if (expr->getType()->isRecordType() && !expr->isLValue() &&
         typeContainsArrayMember(expr->getType())) {
