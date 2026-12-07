@@ -4506,6 +4506,14 @@ Sym FactExtractorVisitor::decodeExpr(const clang::Expr *expr,
         fail(points.mid,
              std::string("unsupported expression ") + e->getStmtClassName());
         value = unknownValue(points.mid);
+    } else if (const auto *recovery =
+                   clang::dyn_cast<clang::RecoveryExpr>(e)) {
+        for (const clang::Expr *sub : recovery->subExpressions()) {
+            if (sub != nullptr) {
+                valueOfExpr(sub);
+            }
+        }
+        value = unknownValue(points.mid);
     } else {
         fail(points.mid,
              std::string("unsupported expression ") + e->getStmtClassName());
@@ -4516,7 +4524,10 @@ Sym FactExtractorVisitor::decodeExpr(const clang::Expr *expr,
         value = unknownValue(points.mid);
     }
     facts.value_point.push_back({value, points.mid});
-    emitValueType(value, expr->getType());
+    // These are reported when we decode the expression, so ignore it here
+    if (!expr->containsErrors()) {
+        emitValueType(value, expr->getType());
+    }
     if (expr->getType()->isRecordType() && !expr->isLValue() &&
         typeContainsArrayMember(expr->getType())) {
         const Sym temporary = temporaryForExpr(expr);
