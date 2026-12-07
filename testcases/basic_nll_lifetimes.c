@@ -1,5 +1,5 @@
 // RUN: %bchk %s -- -std=c23 -I headers
-// CHECK: freed borrow: r
+// CHECK: verified
 
 #include <borrowck.h>
 #include <stdlib.h>
@@ -7,8 +7,10 @@
 void store(int *BORROW *MUT_BORROW dst,
            int *BORROW src LIFETIME_BOUND(dst));
 
+int use_value(int *BORROW ptr);
+
 void f(void) {
-    int *OWNER x = malloc(sizeof(int));
+    int *OWNER x = calloc(1, sizeof(int));
     if (!x) return;
 
     int *BORROW p = 0;
@@ -16,5 +18,8 @@ void f(void) {
     int *BORROW r = x;
 
     store(q, r);
-    free(x);
+    int v = use_value(p);   // Last use of `p` (and `r` / `q` for this borrow)
+
+    free(x);                // Safe under NLL: no borrows are used after this point
+    (void)v;
 }

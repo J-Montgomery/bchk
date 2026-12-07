@@ -219,8 +219,10 @@
     X(slot_backed_region, 1)                                                   \
     X(region_invariant, 1)                                                     \
     X(retained_region, 1)                                                      \
+    X(retained_escaping, 1)                                                    \
     X(retained_at, 2)                                                          \
     X(retained_loan, 1)                                                        \
+    X(retained_loan_in, 2)                                                     \
     X(retained_target, 2)                                                      \
     X(killed, 2)                                                               \
     X(killed_after, 2)                                                         \

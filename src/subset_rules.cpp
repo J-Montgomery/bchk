@@ -576,7 +576,8 @@ void buildSubsetRules(Database &db, Interner &interner) {
             db.retained_at(R, Mid) <= db.fn_call(Call, Fn, Start),
             db.value_point(Call, Mid), db.effective_bound(Fn, Source, Target),
             db.call_arg(Call, Source, SourceValue),
-            db.value_region(SourceValue, Level, R));
+            db.value_region(SourceValue, Level, R),
+            db.fresh_borrow(SourceValue));
     DL_RULE(db.query, (R, Call, Fn, Start, Mid, Source, Target, Result, Level),
             db.retained_at(R, Mid) <= db.fn_call(Call, Fn, Start),
             db.value_point(Call, Mid), db.effective_bound(Fn, Source, Target),
@@ -599,15 +600,7 @@ void buildSubsetRules(Database &db, Interner &interner) {
             db.call_arg_nonaddress(Call, Target),
             db.call_arg_place(Call, Target, Base), db.place_deref(Deref, Base),
             db.slot_region(Deref, Level, R));
-    DL_RULE(db.query,
-            (R, Call, Fn, Start, Mid, Source, Target, TargetParam, TargetValue,
-             Level),
-            db.retained_at(R, Mid) <= db.fn_call(Call, Fn, Start),
-            db.value_point(Call, Mid), db.effective_bound(Fn, Source, Target),
-            db.fn_param(Fn, Target, TargetParam),
-            db.call_arg(Call, Target, TargetValue),
-            db.call_arg_nonaddress(Call, Target),
-            db.value_region(TargetValue, Level, R));
+
     DL_RULE(db.query, (R, Call, Fn, Start, Mid, Source, Target, Level),
             db.retained_at(R, Mid) <= db.fn_call(Call, Fn, Start),
             db.value_point(Call, Mid), db.effective_bound(Fn, Source, Target),
@@ -616,15 +609,38 @@ void buildSubsetRules(Database &db, Interner &interner) {
             db.retained_at(R, P) <= db.borrow_region(R, L, P),
             db.slot_region(Slot, Level, R), db.place_deref(Slot, Base),
             db.point_fn(P, Fn), db.fn_param(Fn, Index, Base));
+    // Storage that can outlive the current flow keeps a retained loan live
+    // even when its region is slot-backed.
+    DL_RULE(db.query, (R, P, L, Slot, Level, Base, Fn, Index),
+            db.retained_escaping(R) <= db.borrow_region(R, L, P),
+            db.slot_region(Slot, Level, R), db.place_deref(Slot, Base),
+            db.point_fn(P, Fn), db.fn_param(Fn, Index, Base));
+    DL_RULE(db.query, (R, Call, Fn, Start, Mid, Index, Value, Level),
+            db.retained_escaping(R) <= db.fn_call(Call, Fn, Start),
+            db.value_point(Call, Mid), db.fn_retain(Fn, Index),
+            db.call_arg(Call, Index, Value), db.value_region(Value, Level, R));
+    DL_RULE(db.query, (R, Call, Fn, Start, Mid, Source, Target, Level),
+            db.retained_escaping(R) <= db.fn_call(Call, Fn, Start),
+            db.value_point(Call, Mid), db.effective_bound(Fn, Source, Target),
+            db.global_var(Target), db.slot_region(Target, Level, R));
     DL_RULE(db.query, (R, P), db.retained_region(R) <= db.retained_at(R, P));
     DL_RULE(db.query, (R, P), db.region_live_at(R, P) <= db.retained_at(R, P));
     DL_RULE(db.query, (R, P, Next),
             db.region_live_at(R, Next) <= db.retained_region(R),
-            db.region_live_at(R, P), db.flow_edge(P, Next));
+            db.region_live_at(R, P), db.flow_edge(P, Next),
+            !db.slot_backed_region(R));
+    DL_RULE(db.query, (R, P, Next),
+            db.region_live_at(R, Next) <= db.retained_region(R),
+            db.region_live_at(R, P), db.flow_edge(P, Next),
+            db.retained_escaping(R));
     DL_RULE(db.query, (R, L, P, Next),
             db.region_requires(R, L, Next) <= db.retained_region(R),
             db.region_requires(R, L, P), db.flow_edge(P, Next),
-            db.region_live_at(R, Next));
+            db.region_live_at(R, Next), !db.slot_backed_region(R));
+    DL_RULE(db.query, (R, L, P, Next),
+            db.region_requires(R, L, Next) <= db.retained_region(R),
+            db.region_requires(R, L, P), db.flow_edge(P, Next),
+            db.region_live_at(R, Next), db.retained_escaping(R));
     DL_RULE(db.query, (L, R, P), db.retained_loan(L) <= db.retained_region(R),
             db.region_requires(R, L, P));
     DL_RULE(db.query, (R, L, P, Slot, Origin, C0),
@@ -664,6 +680,26 @@ void buildSubsetRules(Database &db, Interner &interner) {
             db.flow_edge(P, Q), db.region_live_at(R, Q),
             db.slot_region(Slot, Level, R), db.slot_holds(Q, Slot, Value),
             db.value_origin_of(Value, Origin), db.loan_place(L, Origin));
+
+    // A loan retained in a target region is required wherever that region
+    // is live, even when the target is slot-backed and its exact value is
+    // not known after the call.
+    DL_RULE(db.query,
+            (R, L, Mid, Call, Fn, Start, Source, Target, SourceValue, SourceR,
+             IssuePoint, Level),
+            db.retained_loan_in(R, L) <= db.retained_at(R, Mid),
+            db.fn_call(Call, Fn, Start), db.value_point(Call, Mid),
+            db.effective_bound(Fn, Source, Target),
+            db.call_arg(Call, Source, SourceValue),
+            db.value_region(SourceValue, Level, SourceR),
+            db.borrow_region(SourceR, L, IssuePoint),
+            db.subset(SourceR, R, Mid));
+    DL_RULE(db.query, (R1, R2, L, Mid, Slot, Level),
+            db.retained_loan_in(R2, L) <= db.retained_loan_in(R1, L),
+            db.subset(R1, R2, Mid), db.slot_region(Slot, Level, R2));
+    DL_RULE(db.query, (R, L, P),
+            db.region_requires(R, L, P) <= db.retained_loan_in(R, L),
+            db.region_live_at(R, P));
 
     DL_RULE(db.query,
             (SourceR, TargetPlace, Call, Fn, Start, Source, Target, SourceValue,
