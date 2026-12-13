@@ -156,6 +156,8 @@ struct SubsetFixture {
         addFacts<2>(db.value_origin_of, {{value, origin}});
     }
 
+    void freshBorrow(Sym value) { addFacts<1>(db.fresh_borrow, {{value}}); }
+
     Sym arg(std::string_view name) {
         return sym("arg:" + std::string(name));
     }
@@ -886,6 +888,7 @@ TEST(SubsetRules, LifetimeBoundReturnLinksSourceAndResult) {
     f.effectiveBound(fn, source, f.sym("return"));
     f.callArg(call, source, source_value);
     f.valueRegion(source_value, l0, source_region);
+    f.freshBorrow(source_value);
     f.valueCall(result, call);
     f.valueRegion(result, l0, result_region);
     f.solve();
@@ -919,6 +922,7 @@ TEST(SubsetRules, LifetimeBoundOutLinksSourceAndTarget) {
     f.fnParam(fn, target, target_param);
     f.callArg(call, source, source_value);
     f.valueRegion(source_value, l0, source_region);
+    f.freshBorrow(source_value);
     f.callArgAddress(call, target);
     f.callArgPlace(call, target, place);
     f.slotRegion(place, l0, target_region);
