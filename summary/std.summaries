@@ -16,15 +16,14 @@
 
 #include "borrowck.h"
 
-#undef getc
-#undef getchar
-#undef getwc
-#undef getwchar
-#undef putc
-#undef putwc
-#undef putwchar
-#undef tolower
-#undef toupper
+#ifdef __glibc_const_generic
+// newer versions of glibc use a generic function-like macro to handle
+// certain stdlib functions, which causes errors when we try to prototype
+// them below. Instead, we'll just rewrite the call to expand through and
+// it'll be okay because bchk doesn't generate code or run the linker.
+#undef __glibc_const_generic
+#define __glibc_const_generic(PTR, CTYPE, CALL) CALL
+#endif
 
 // Allocation and process control.
 void *OWNER malloc(size_t size);
